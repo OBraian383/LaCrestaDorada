@@ -1,3 +1,16 @@
+# Versión 0.4
+
+- Pagos combinados (efectivo + transferencia + fiado) en una sola operación, con validación de la suma y datos de transferencia/cliente pedidos una vez.
+- Carrito de artículos con categoría y responsable sugerido; confirmación previa; protección contra doble toque; marca «sin sincronizar» hasta que Firestore confirma.
+- Cuentas corrientes: el fiado nuevo guarda su parte pendiente (`pend`) y la composición de la compra; los cobros guardan `ref` y `aplicaciones`. Los fiados de la 0.3 (con «pago inicial» aparte) se calculan como antes.
+- Categorías editables con responsable sugerido (en `config/general.categorias`, baja lógica).
+- Distribución de caja por artículo (documentos `asignaciones` con id `movimiento~n`); las asignaciones previas siguen valiendo.
+- Paleta nueva (negro #101216, carbón #1C2027, dorado #D9AD3C, amarillo #FFD500), verde = ingresos, rojo = egresos, naranja = fiado pendiente; logo en inicio y encabezado. Un solo tema oscuro.
+- Caja en celular: contador de pendientes aparte, tres columnas fijas y resultados en tarjetas.
+- Preferencias: re-registrar un perfil ya no pisa las preferencias guardadas.
+- Publicación: GitHub Pages (en lugar de Netlify). `sw.js` en `libreta-v5`.
+- Modelo de datos: sin colecciones nuevas ni migración; los campos nuevos son opcionales (`pagos`, `pend`, `items[].cat/resp`, `aplicaciones`). `firestore.rules` no cambia.
+
 # Actualización 0.3
 
 La 0.2 se conserva en la carpeta `../libreta-almacen-0.2` si la guardaste; esta carpeta ya incluye todo lo anterior. No se reconstruyó nada: se modificó `index.html` y `app.js`, se agregaron colecciones nuevas a Firestore (`perfiles`, `asignaciones`) y no se cambió la estructura de movimientos, clientes ni cierres.
@@ -50,4 +63,4 @@ Otros: ícono nuevo desde el logo, manifest «La Cresta Dorada», service worker
 
 ## Pendiente de verificar en tu entorno real
 - Las pruebas usan un Firestore simulado; no se probó contra el proyecto `almacencrestadorada`.
-- Republicar las reglas (`firestore.rules`) y subir la carpeta a Netlify.
+- Republicar las reglas (`firestore.rules`) y subir los archivos al repositorio de GitHub (Pages).

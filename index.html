@@ -5,8 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>La Cresta Dorada</title>
 <meta name="description" content="Ventas, egresos, fiados, cuentas corrientes y cierre de caja de La Cresta Dorada, compartidos en tiempo real.">
-<meta name="theme-color" content="#F3F5FA" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0E1320" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#101216">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Cresta Dorada">
@@ -21,33 +20,17 @@
    ámbar para lo que sale de la caja. Una columna pensada para el celular, con barra de pestañas abajo;
    en pantallas anchas la libreta pasa a cuatro columnas. */
 :root{
-  --bg:#F3F5FA; --surface:#FFFFFF; --ink:#16213A; --ink-2:#56617B; --line:#D8DEEB;
-  --accent:#2447B8; --accent-ink:#FFFFFF; --accent-soft:#E5EBFA;
-  --debt:#B3312A; --debt-bg:#FBE8E6;
-  --ok:#23704A; --ok-bg:#E3F2EA;
-  --warn:#8A5A00; --warn-bg:#FFF3D1;
-  --rule:#DDE5F4; --margin:#E8A7A3;
+  /* Paleta del logotipo: negro profundo, gris carbón, dorado y amarillo. Un solo aspecto, oscuro. */
+  --bg:#101216; --surface:#1C2027; --surface-2:#262B34; --ink:#E8E9ED; --ink-2:#9299A8; --line:#313845;
+  --accent:#D9AD3C; --accent-ink:#101216; --accent-soft:#2A2517; --yellow:#FFD500;
+  /* Semánticos: verde = ingresos, rojo = egresos y negativos (no cambian con el tema); naranja = deuda pendiente */
+  --ok:#4FD18B; --ok-bg:#143021;
+  --neg:#FF6B63; --neg-bg:#3A1D1D;
+  --debt:#FFA94D; --debt-bg:#3A2A14;
+  --warn:#E8C45A; --warn-bg:#332B12;
+  --rule:#242932; --margin:#5E4F1E;
   --f-display:"Bricolage Grotesque","Trebuchet MS",system-ui,sans-serif;
   --f-body:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#0E1320; --surface:#161D2E; --ink:#E8ECF5; --ink-2:#9BA6BF; --line:#2A3450;
-    --accent:#86A4FF; --accent-ink:#0E1320; --accent-soft:#1D2848;
-    --debt:#FF8F86; --debt-bg:#3B1E1E;
-    --ok:#74D6A0; --ok-bg:#16301F;
-    --warn:#F2C26B; --warn-bg:#33290F;
-    --rule:#222C45; --margin:#7A3B3B;
-    color-scheme:dark;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#0E1320; --surface:#161D2E; --ink:#E8ECF5; --ink-2:#9BA6BF; --line:#2A3450;
-  --accent:#86A4FF; --accent-ink:#0E1320; --accent-soft:#1D2848;
-  --debt:#FF8F86; --debt-bg:#3B1E1E;
-  --ok:#74D6A0; --ok-bg:#16301F;
-  --warn:#F2C26B; --warn-bg:#33290F;
-  --rule:#222C45; --margin:#7A3B3B;
   color-scheme:dark;
 }
 *{box-sizing:border-box}
@@ -74,7 +57,7 @@ button{font:inherit;color:inherit}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ink-2);flex:none}
 .estado[data-s="ok"] .dot{background:var(--ok)}
 .estado[data-s="warn"] .dot{background:var(--warn)}
-.estado[data-s="err"] .dot{background:var(--debt)}
+.estado[data-s="err"] .dot{background:var(--neg)}
 .chip-deuda{background:var(--debt-bg);color:var(--debt);border-radius:10px;padding:6px 11px;font-size:.8rem;line-height:1.25}
 .chip-deuda b{font-family:var(--f-display);font-size:1.05rem;display:block;font-variant-numeric:tabular-nums}
 .panel{display:flex;flex-direction:column;gap:14px}
@@ -84,7 +67,7 @@ button{font:inherit;color:inherit}
 label.lbl,.lbl{display:block;font-weight:600;font-size:.85rem;margin-bottom:6px}
 .lbl .muted{font-weight:400}
 input,select,textarea{
-  font:inherit;font-size:16px;color:var(--ink);background:var(--surface);
+  font:inherit;font-size:16px;color:var(--ink);background:var(--bg);
   border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%;min-width:0;
 }
 textarea{resize:vertical;line-height:1.35}
@@ -99,10 +82,10 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 }
 .btn{background:var(--accent);color:var(--accent-ink);border:0;border-radius:10px;padding:11px 16px;min-height:44px;font-weight:600;cursor:pointer}
 .btn:disabled{opacity:.45;cursor:not-allowed}
-.btn-ghost{background:transparent;color:var(--accent);border:1px solid var(--line)}
-.btn-mini{background:transparent;border:1px solid var(--line);color:var(--ink-2);border-radius:8px;padding:3px 9px;font-size:.78rem;min-height:30px;cursor:pointer}
-.btn-mini.peligro{color:var(--debt);border-color:var(--debt)}
-.link{background:none;border:0;padding:0;color:var(--accent);font-weight:600;cursor:pointer;text-align:left}
+.btn-ghost{background:var(--surface-2);color:var(--ink);border:1px solid var(--line)}
+.btn-mini{background:var(--surface-2);border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:3px 9px;font-size:.78rem;min-height:30px;cursor:pointer}
+.btn-mini.peligro{color:var(--neg);border-color:var(--neg)}
+.link{background:none;border:0;padding:0;color:var(--accent);text-decoration:underline;text-underline-offset:3px;font-weight:600;cursor:pointer;text-align:left}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .grow{flex:1 1 150px;min-width:0}
 .stack{display:flex;flex-direction:column;gap:10px}
@@ -111,27 +94,28 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .pill-venta{background:var(--ok-bg);color:var(--ok)}
 .pill-fiado{background:var(--debt-bg);color:var(--debt)}
 .pill-pago{background:var(--accent-soft);color:var(--accent)}
-.pill-egreso{background:var(--warn-bg);color:var(--warn)}
+.pill-egreso{background:var(--neg-bg);color:var(--neg)}
+.pill-aviso{background:var(--warn-bg);color:var(--warn)}
 .aviso{background:var(--warn-bg);color:var(--warn);border-radius:10px;padding:8px 12px;font-size:.85rem}
-.aviso.err{background:var(--debt-bg);color:var(--debt)}
+.aviso.err{background:var(--neg-bg);color:var(--neg)}
 .resumen-pv{font-weight:600}
 .num{font-variant-numeric:tabular-nums;white-space:nowrap}
-.debe{color:var(--debt)} .favor{color:var(--ok)} .egr{color:var(--warn)}
+.debe{color:var(--debt)} .favor{color:var(--ok)} .egr,.neg{color:var(--neg)}
 .seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;background:var(--bg);border-radius:10px;padding:4px}
 .seg button{border:0;background:transparent;border-radius:8px;padding:9px 6px;font-weight:600;color:var(--ink-2);min-height:42px;cursor:pointer}
-.seg button[aria-pressed="true"]{background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+.seg button[aria-pressed="true"]{background:var(--surface-2);color:var(--yellow);box-shadow:inset 0 0 0 1px var(--accent)}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
-.chipb{border:1px solid var(--line);background:var(--surface);color:var(--ink-2);border-radius:999px;padding:7px 13px;font-size:.85rem;min-height:38px;cursor:pointer}
+.chipb{border:1px solid var(--line);background:var(--surface-2);color:var(--ink);border-radius:999px;padding:7px 13px;font-size:.85rem;min-height:38px;cursor:pointer}
 .chipb[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
 /* ---- libreta: 4 columnas en pantallas anchas, tarjetas en el celular ---- */
 .campos{display:grid;gap:12px;grid-template-columns:1fr}
-.imp-wrap{display:flex;align-items:center;border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden}
+.imp-wrap{display:flex;align-items:center;border:1px solid var(--line);border-radius:10px;background:var(--bg);overflow:hidden}
 .imp-wrap:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 .imp-wrap span{padding:0 4px 0 12px;font-weight:700;color:var(--ink-2);white-space:nowrap}
-.imp-wrap span.neg{color:var(--warn)}
+.imp-wrap span.neg{color:var(--neg)}
 .imp-wrap input{border:0;border-radius:0;outline:0;font-family:var(--f-display);font-weight:700;font-size:1.25rem;padding-left:6px}
 @media (min-width:720px){
-  .campos{grid-template-columns:2.2fr 1.1fr 1.5fr 2fr;align-items:start}
+  .campos{grid-template-columns:2.2fr 1.1fr 1.5fr;align-items:start}
 }
 .lib-head{display:none;gap:12px;padding:0 12px 6px;font-size:.72rem;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-2)}
 .lista{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
@@ -149,7 +133,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .l-det{overflow-wrap:anywhere;white-space:pre-wrap}
 .acciones{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .monto{font-family:var(--f-display);font-weight:700;font-size:1.1rem;font-variant-numeric:tabular-nums;white-space:nowrap}
-.monto-fiado{color:var(--debt)} .monto-pago{color:var(--accent)} .monto-egreso{color:var(--warn)}
+.monto-venta{color:var(--ok)} .monto-fiado{color:var(--debt)} .monto-pago{color:var(--ok)} .monto-egreso{color:var(--neg)}
 .conf{display:flex;gap:4px;align-items:center;font-size:.78rem}
 @media (min-width:720px){
   .lib-head{display:grid;grid-template-columns:2.2fr 1.1fr 1.5fr 2fr}
@@ -179,7 +163,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
 .dia .val{font-size:.66rem;color:var(--ink-2);white-space:nowrap}
 .barra{height:96px;width:100%;display:flex;flex-direction:column;justify-content:flex-end;border-radius:6px 6px 0 0;overflow:hidden;background:var(--bg)}
 .barra i{display:block;width:100%}
-.b-v{background:var(--accent)} .b-f{background:var(--debt)}
+.b-v{background:var(--ok)} .b-f{background:var(--debt)}
 .dia .l{font-size:.7rem;color:var(--ink-2);text-align:center;line-height:1.15}
 .leyenda{display:flex;gap:14px;font-size:.78rem;color:var(--ink-2);flex-wrap:wrap}
 .leyenda i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
@@ -203,9 +187,9 @@ details.card[open]>summary{margin-bottom:12px}
 .tabs-in{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;max-width:860px;margin:0 auto}
 .tab{display:flex;flex-direction:column;align-items:center;gap:2px;border:0;background:transparent;color:var(--ink-2);font-size:.72rem;font-weight:500;padding:6px 2px;min-height:50px;border-radius:10px;cursor:pointer}
 .tab svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.tab[aria-current="page"]{color:var(--accent);background:var(--accent-soft);font-weight:600}
+.tab[aria-current="page"]{color:var(--yellow);background:var(--accent-soft);font-weight:600}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:.88rem;max-width:min(92vw,520px);z-index:60;box-shadow:0 4px 18px rgba(0,0,0,.25)}
-.toast.err{background:var(--debt);color:#fff}
+.toast.err{background:var(--neg);color:#101216}
 .setup,.modal{position:fixed;inset:0;z-index:50;background:var(--bg);overflow:auto;
   padding-top:calc(24px + env(safe-area-inset-top,0px));
   padding-bottom:calc(24px + env(safe-area-inset-bottom,0px));
@@ -217,28 +201,61 @@ details.card[open]>summary{margin-bottom:12px}
 .hist-cambio{font-size:.8rem;border-top:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}
 @media (prefers-reduced-motion: no-preference){ .barra i{transition:height .25s ease} }
 
+/* ---- marca ---- */
+.brand{display:flex;gap:12px;align-items:center}
+.logo{width:44px;height:44px;border-radius:12px;flex:none;box-shadow:0 0 0 1px var(--line)}
+.logo-g{width:88px;height:88px;border-radius:22px;box-shadow:0 0 0 1px var(--line)}
+/* ---- carrito y pagos combinados ---- */
+.carrito-box{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:4px 12px}
+.carrito{list-style:none;margin:0;padding:0}
+.carrito li{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:6px 8px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.carrito li:first-child{border-top:0}
+.carrito .c-d{min-width:0}
+.carrito .c-d b{display:block;overflow-wrap:anywhere;font-weight:600;font-size:.92rem}
+.carrito .c-d small{color:var(--ink-2);font-size:.74rem}
+.carrito .btn-mini{min-width:34px;min-height:34px;padding:0 8px}
+.carrito-tot{display:flex;justify-content:space-between;align-items:baseline;padding:9px 0 8px;border-top:2px solid var(--line);font-weight:700}
+.carrito-tot b{font-family:var(--f-display);font-size:1.25rem;color:var(--yellow)}
+.pago-row{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:8px;align-items:center}
+.pago-row label{font-size:.88rem;font-weight:600}
+.conf-acc{position:sticky;bottom:0;background:var(--bg);padding:10px 0 4px;display:flex;gap:10px;flex-wrap:wrap}
+.conf-acc .btn{flex:1 1 140px}
+.conf-linea{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line)}
+.conf-linea:first-child{border-top:0}
+.conf-linea small{color:var(--ink-2);display:block}
 /* ---- distribución por responsable ---- */
 .check{display:flex;gap:8px;align-items:center;font-size:.9rem}
 .check input{width:20px;height:20px}
-.d-cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;position:sticky;top:0;z-index:6;background:var(--surface);padding:4px 0}
-.d-col{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:12px;padding:8px 6px;text-align:left;font:inherit;cursor:pointer;min-width:0;display:flex;flex-direction:column;gap:2px}
-.d-col b{font-size:.86rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.d-col small{font-size:.7rem;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.d-col .neto{font-weight:700;font-size:.92rem}
-.d-col[aria-pressed="true"]{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft);background:var(--accent-soft)}
-.d-col.over{outline:3px dashed var(--accent);outline-offset:1px}
-.d-col.pend{border-style:dashed}
+.d-pend{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;border:1px dashed var(--accent);background:transparent;color:var(--ink);border-radius:12px;padding:10px 14px;font:inherit;cursor:pointer;min-height:48px}
+.d-pend b{font-size:.95rem}
+.d-pend .n{font-family:var(--f-display);font-weight:700;font-size:1.3rem;color:var(--yellow);font-variant-numeric:tabular-nums}
+.d-pend[aria-pressed="true"]{background:var(--accent-soft)}
+.d-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.d-col{border:1px solid var(--line);background:var(--surface-2);color:var(--ink);border-radius:12px;padding:10px 8px;text-align:left;font:inherit;cursor:pointer;min-width:0;display:flex;flex-direction:column;gap:3px}
+.d-col b{font-size:.92rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.d-col small{font-size:.72rem;color:var(--ink-2);white-space:nowrap}
+.d-col .neto{font-weight:700;font-size:1rem;white-space:nowrap}
+.d-col[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--accent-soft)}
+.d-col.over,.d-pend.over{outline:3px dashed var(--yellow);outline-offset:1px}
+.res-cards{display:grid;gap:8px;grid-template-columns:1fr}
+.res-card{background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.res-card h4{margin:0 0 6px;font-family:var(--f-display);font-size:.98rem;display:flex;justify-content:space-between;gap:8px}
+.res-card .tres{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.res-card .tres div{min-width:0}
+.res-card .tres small{display:block;font-size:.68rem;letter-spacing:.04em;text-transform:uppercase;color:var(--ink-2)}
+.res-card .tres b{font-family:var(--f-display);font-size:.95rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (min-width:720px){ .res-cards{grid-template-columns:repeat(4,1fr)} }
 .d-listas{display:block}
 .d-lista{list-style:none;margin:0;padding:0;display:none;flex-direction:column;gap:8px}
 .d-lista.on{display:flex}
-.d-card{border:1px solid var(--line);border-radius:10px;padding:8px 8px 8px 30px;background:var(--surface);position:relative;display:flex;flex-direction:column;gap:6px}
+.d-card{border:1px solid var(--line);border-radius:10px;padding:8px 8px 8px 30px;background:var(--surface-2);position:relative;display:flex;flex-direction:column;gap:6px}
 .d-card.anulada{opacity:.5}
 .d-grip{position:absolute;left:0;top:0;bottom:0;width:26px;display:flex;align-items:center;justify-content:center;color:var(--ink-2);touch-action:none;cursor:grab;user-select:none;font-size:1.1rem}
 .d-t{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
 .d-t b{overflow-wrap:anywhere}
 .d-btns{display:flex;flex-wrap:wrap;gap:6px}
 .d-btns .btn-mini{min-height:34px}
-.d-btns .sug{border-color:var(--accent);color:var(--accent);font-weight:600}
+.d-btns .sug{border-color:var(--accent);color:var(--yellow);font-weight:600}
 .d-ghost{position:fixed;z-index:90;pointer-events:none;opacity:.92;box-shadow:0 8px 24px rgba(0,0,0,.25);width:min(300px,80vw)}
 .d-aviso{background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:8px 10px;font-size:.86rem}
 .d-bloq{background:var(--accent-soft);border-radius:8px;padding:8px 10px;font-size:.86rem}
@@ -252,9 +269,12 @@ details.card[open]>summary{margin-bottom:12px}
 <body>
 <div class="app">
   <header class="top">
-    <div>
-      <h1>La Cresta Dorada</h1>
-      <p class="estado" id="estado" data-s="warn"><span class="dot"></span><span id="estadoTxt">Conectando…</span></p>
+    <div class="brand">
+      <img class="logo" src="icons/icon-192.png" width="44" height="44" alt="">
+      <div>
+        <h1>La Cresta Dorada</h1>
+        <p class="estado" id="estado" data-s="warn"><span class="dot"></span><span id="estadoTxt">Conectando…</span></p>
+      </div>
     </div>
     <div class="row" style="gap:8px">
       <div class="chip-deuda" id="chipDeuda" hidden>Te deben<b id="chipMonto"></b></div>
@@ -280,17 +300,34 @@ details.card[open]>summary{margin-bottom:12px}
             <input id="oArt" type="text" list="dlArt" autocapitalize="sentences" enterkeyhint="next" placeholder="Ej.: Supremas de pollo 1 kg">
           </div>
           <div>
-            <label class="lbl" for="oImp">Importe ($ ARS)</label>
+            <label class="lbl" for="oImp" id="lblImp">Importe ($ ARS)</label>
             <div class="imp-wrap"><span id="oPref">$</span><input id="oImp" type="text" inputmode="decimal" enterkeyhint="done" placeholder="0" autocomplete="off"></div>
           </div>
-          <div>
-            <span class="lbl" id="lblMedio">Medio de pago</span>
-            <div class="chips" id="oMedios" role="group" aria-labelledby="lblMedio"></div>
+          <div id="wCat">
+            <label class="lbl" for="oCat">Categoría</label>
+            <select id="oCat"></select>
+            <select id="oResp" hidden aria-hidden="true"></select>
           </div>
-          <div>
-            <label class="lbl" for="oDet" id="lblDet">Detalles <span class="muted">(opcional)</span></label>
-            <textarea id="oDet" rows="1" placeholder="Observaciones…"></textarea>
-          </div>
+        </div>
+        <div id="bloqueCarrito" class="carrito-box" hidden>
+          <ul id="carritoLista" class="carrito"></ul>
+          <div class="carrito-tot"><span>Total del carrito <span class="muted small" id="carritoN"></span></span><b id="carritoTotal" class="num"></b></div>
+        </div>
+        <button class="btn btn-ghost" type="button" id="btnAgCarrito" data-act="carritoAgregar">＋ Agregar al carrito</button>
+        <div>
+          <span class="lbl" id="lblMedio">Medio de pago</span>
+          <div class="chips" id="oMedios" role="group" aria-labelledby="lblMedio"></div>
+        </div>
+        <div id="bloquePagos" class="stack" hidden>
+          <p class="small" id="pagosTot"></p>
+          <div class="pago-row"><label for="pgEfectivo">Efectivo</label><input id="pgEfectivo" data-pg="efectivo" type="text" inputmode="decimal" placeholder="0"><button class="btn-mini" type="button" data-act="pgResto" data-v="efectivo">Resto</button></div>
+          <div class="pago-row"><label for="pgTransferencia">Transferencia</label><input id="pgTransferencia" data-pg="transferencia" type="text" inputmode="decimal" placeholder="0"><button class="btn-mini" type="button" data-act="pgResto" data-v="transferencia">Resto</button></div>
+          <div class="pago-row"><label for="pgFiado">Fiado</label><input id="pgFiado" data-pg="fiado" type="text" inputmode="decimal" placeholder="0"><button class="btn-mini" type="button" data-act="pgResto" data-v="fiado">Resto</button></div>
+          <p class="small" id="pagosDif"></p>
+        </div>
+        <div>
+          <label class="lbl" for="oDet" id="lblDet">Detalles <span class="muted">(opcional)</span></label>
+          <textarea id="oDet" rows="1" placeholder="Observaciones…"></textarea>
         </div>
 
         <div id="bloqueEgreso" class="stack" hidden>
@@ -326,10 +363,6 @@ details.card[open]>summary{margin-bottom:12px}
           </div>
         </div>
 
-        <div>
-          <label class="lbl" for="oCat">Categoría</label><select id="oCat"></select>
-          <select id="oResp" hidden aria-hidden="true"></select>
-        </div>
         <p class="aviso err" id="oError" hidden></p>
         <button class="btn" type="submit" id="btnAgregar">Agregar</button>
         <p class="small muted">Registra: <b id="yoReg"></b> (identificado automáticamente). El formulario queda listo para la siguiente.</p>
@@ -533,6 +566,13 @@ details.card[open]>summary{margin-bottom:12px}
         <div class="row"><input id="cfgNueva" class="grow" type="text" placeholder="Agregar otra cuenta"><button class="btn btn-ghost" type="button" data-act="cfgAgregar">Agregar</button></div>
         <button class="btn" type="submit">Guardar</button>
       </form>
+      <form id="formCats" class="card stack" autocomplete="off">
+        <h3>Categorías</h3>
+        <p class="small muted">Cada categoría puede tener un responsable sugerido para el cierre de caja (es solo una sugerencia: se puede cambiar al distribuir). Cambiar o eliminar una categoría no modifica los movimientos ya registrados.</p>
+        <div id="cfgCats" class="stack"></div>
+        <div class="row" style="flex-wrap:nowrap"><input id="catNueva" class="grow" type="text" maxlength="40" placeholder="Nueva categoría"><select id="catNuevaResp" style="width:auto;max-width:42%" aria-label="Responsable sugerido"></select></div>
+        <div class="row"><button class="btn btn-ghost" type="button" data-act="catAgregar">Agregar categoría</button><button class="btn" type="submit">Guardar categorías</button></div>
+      </form>
       <div class="card stack">
         <h3>Copia de seguridad</h3>
         <p class="small muted">Descarga todos tus datos al teléfono. Hacela cada tanto y guardá el archivo en Drive o mandátelo por WhatsApp.</p>
@@ -604,6 +644,7 @@ details.card[open]>summary{margin-bottom:12px}
         <div><label class="lbl" for="eMedio">Medio de pago</label><select id="eMedio"></select></div>
       </div>
       <div><label class="lbl" for="eDet">Detalles</label><textarea id="eDet" rows="2"></textarea></div>
+      <div id="eItems" class="stack" hidden></div>
       <div id="eBloqueEgreso" class="grid2" hidden>
         <div><label class="lbl" for="eSub">Tipo de egreso</label><select id="eSub"></select></div>
         <div><label class="lbl" for="eRetiro">Persona responsable</label><select id="eRetiro"></select></div>
@@ -616,13 +657,22 @@ details.card[open]>summary{margin-bottom:12px}
       </div>
       <div class="grid2">
         <div hidden><select id="eResp"></select></div>
-        <div><label class="lbl" for="eCat">Categoría</label><select id="eCat"></select></div>
+        <div id="wECat"><label class="lbl" for="eCat">Categoría</label><select id="eCat"></select></div>
       </div>
       <p class="aviso err" id="eError" hidden></p>
       <div class="row"><button class="btn" type="submit">Guardar cambios</button><button class="btn btn-ghost" type="button" data-act="editCerrar">Cancelar</button></div>
       <p class="small muted">Los valores anteriores quedan guardados en el historial de cambios de este movimiento.</p>
     </form>
     <div class="card"><h3 style="margin-bottom:6px">Historial de cambios</h3><div id="eHist"></div></div>
+  </div>
+</section>
+
+<section id="modalConf" class="modal" hidden aria-label="Confirmar operación">
+  <div class="app stack">
+    <h2 id="confTitulo">Confirmar operación</h2>
+    <div class="card" id="confCuerpo"></div>
+    <p class="aviso err" id="confError" hidden></p>
+    <div class="conf-acc"><button class="btn" type="button" id="confOk" data-act="confOk">Confirmar</button><button class="btn btn-ghost" type="button" data-act="confCerrar">Volver y corregir</button></div>
   </div>
 </section>
 
@@ -643,6 +693,7 @@ details.card[open]>summary{margin-bottom:12px}
 
 <section id="setup" class="setup" hidden aria-label="Primer ingreso">
   <div class="app stack">
+    <img class="logo-g" src="icons/icon-512.png" width="88" height="88" alt="Logotipo de La Cresta Dorada">
     <h1>La Cresta Dorada</h1>
     <p class="muted">Elegí quién sos. Se hace una sola vez: tu perfil queda guardado en la base y este teléfono te reconoce solo.</p>
     <form id="formSetup" class="stack" autocomplete="off">

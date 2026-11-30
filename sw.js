@@ -1,7 +1,7 @@
 /* Service worker mínimo: deja la app y el SDK de Firebase guardados en el teléfono
    para que abra también sin señal. Los datos los guarda Firestore por su cuenta.
    Con señal siempre se baja la versión más nueva de la app; sin señal se usa la guardada. */
-const VERSION = 'libreta-v4';
+const VERSION = 'libreta-v5';
 const SHELL = [
   './',
   './index.html',

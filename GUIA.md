@@ -55,20 +55,16 @@ service cloud.firestore {
 
 Los datos de tu almacén quedan guardados bajo un **código largo y al azar** que genera la app. Nadie puede listar ni adivinar ese código: funciona como la llave de tu libreta.
 
-## 4. Publicar la app gratis
+## 4. Publicar la app gratis en GitHub Pages
 
-Chrome solo permite instalar una app que esté en una dirección `https://`. Dos formas gratuitas:
+Chrome solo permite instalar una app que esté en una dirección `https://`. GitHub Pages la da gratis desde el repositorio:
 
-**Opción A, la más simple (Netlify Drop).** Entrá a https://app.netlify.com/drop, arrastrá la carpeta completa y te da una dirección tipo `https://nombre-raro.netlify.app`. Después podés cambiar el nombre en la configuración del sitio.
+1. Subí **todo el contenido de esta carpeta** a la raíz del repositorio (incluidas las carpetas `icons` y `anterior`, y el archivo oculto `.nojekyll`).
+2. En GitHub: **Settings > Pages > Build and deployment**. En *Source* elegí **Deploy from a branch**, rama `main` y carpeta `/ (root)`. Guardá.
+3. En uno o dos minutos queda en `https://TU-USUARIO.github.io/NOMBRE-DEL-REPOSITORIO/`. Esa es la dirección que se abre e instala en Android (todo funciona dentro de esa subcarpeta, no hace falta configurar nada más).
+4. En Firebase: **Authentication > Settings > Authorized domains**, si no figura, agregá `TU-USUARIO.github.io` (solo hace falta si al abrir la app aparece un error de acceso).
 
-**Opción B (Firebase Hosting, en el mismo proyecto).** Requiere instalar Node.js en la computadora:
-
-```
-npm install -g firebase-tools
-firebase login
-firebase init hosting     # carpeta pública: la de esta app, sin reescribir a index.html
-firebase deploy
-```
+**Importante al cambiar de dirección** (por ejemplo, si antes usaban Netlify): el navegador guarda la sesión de Firebase y el nombre por dirección. En la dirección nueva cada teléfono entra como sesión nueva: abrí la app, pegá el **código del negocio** (⚙ > Copiar enlace en la versión vieja, o el enlace de invitación) y elegí tu nombre otra vez. **Los datos no se pierden**: están en Firebase bajo ese código.
 
 ## 5. Instalar en Android
 
@@ -94,7 +90,19 @@ La primera vez que se abre la app en un teléfono, tocá tu nombre (Kevin, Ramir
 - Para sumar a Mamá: mandale el enlace de invitación (⚙ > Copiar enlace). Al abrirlo, toca «Mamá».
 - ⚙ muestra las personas con acceso y permite recordar o no el último medio de pago y categoría.
 
-## Cómo se anota (0.3)
+## Novedades de la 0.4
+
+- **Medios de pago:** Efectivo, Transferencia y Fiado. Transferencia pide la cuenta receptora (Kevin, Ramiro, Mamá u otra) y, opcional, quién pagó.
+- **Carrito:** en una venta cargá artículo, importe y categoría y tocá **＋ Agregar al carrito**; repetí con los demás. ✎ vuelve el artículo al formulario para corregirlo y ✕ lo quita. El total se actualiza solo y **no se registra nada hasta confirmar**. Con un solo artículo no hace falta el carrito: completalo y tocá **Revisar y confirmar**.
+- **Combinar pagos:** elegí «Combinar pagos» y repartí el total entre efectivo, transferencia y fiado (el botón *Resto* completa el que falta). La app muestra en vivo lo que **falta o sobra** y no deja confirmar si no suma exacto. Los datos de transferencia y de cliente se piden **una sola vez** por operación.
+- **Confirmación:** antes de guardar aparece un resumen. Tocar dos veces «Confirmar» no duplica nada. Si no hay señal, la operación queda guardada en el teléfono y figura «sin sincronizar» hasta que Firebase la confirma.
+- **Cuentas corrientes:** una venta con fiado queda atada a su compra (con todos sus artículos). Solo suma a la deuda la parte fiada. Los cobros posteriores (parciales o totales) bajan el saldo, guardan el medio y a qué venta corresponden, y no se cuentan otra vez como ventas.
+- **Categorías (⚙ Ajustes):** crear, renombrar, eliminar (queda dada de baja; el historial la sigue mostrando) y elegir un responsable sugerido. Iniciales: Productos avícolas y Bebidas (Kevin), Cigarrillos y Garrafas (Ramiro), Almacén general (Mamá). El responsable es solo una sugerencia para el cierre.
+- **Caja:** cada artículo de una compra se distribuye por separado (por ejemplo $4.800 a Kevin, $1.700 a Ramiro, $2.400 a Mamá de una compra de $8.900) y «Toda la compra a…» asigna todo junto. Los ingresos no se duplican y la conciliación usa lo realmente recibido. En el celular, el contador «Sin asignar» está aparte, Kevin/Ramiro/Mamá se ven siempre y los resultados son tarjetas.
+- **Editar:** en una compra se pueden corregir descripciones, importes y categorías por artículo. En un pago combinado el total no se edita: anulá y registrá de nuevo.
+- Los registros anteriores (débito, crédito, alias, fiados con «pago inicial») se conservan y se siguen mostrando y calculando igual.
+
+## Cómo se anota (0.3, sigue vigente)
 
 Hay tres modos: **Venta**, **Egreso** y **Cobro de deuda**. El importe se escribe siempre **sin signo**: el egreso se guarda negativo solo.
 
@@ -135,5 +143,5 @@ Hoy los artículos son texto libre; la app sugiere los ya usados. Cuando se quie
 ## Cosas para tener en cuenta
 
 - **Quién tiene el enlace tiene acceso.** Cualquiera que abra el enlace puede ver y anotar. Compartilo solo con quien confiás. Si se filtra, creá un código nuevo y volvé a invitar (se puede restaurar una copia JSON en el código nuevo).
-- **Actualizar la app.** Subí la carpeta de nuevo a Netlify (Deploys > arrastrar la carpeta). La 0.3 ya trae `libreta-v4` en `sw.js`; para futuras actualizaciones, subí ese número. Los celulares toman la versión nueva al abrir la app una o dos veces (si no, cerrarla del todo y abrirla de nuevo).
+- **Actualizar la app.** Subí los archivos nuevos al repositorio (commit en `main`); Pages se actualiza solo. La 0.4 trae `libreta-v5` en `sw.js`; para futuras actualizaciones, subí ese número. Los celulares toman la versión nueva al abrir la app una o dos veces (si no, cerrarla del todo y abrirla de nuevo).
 - **Cuota gratuita.** Spark permite unas 50.000 lecturas y 20.000 escrituras por día. La app lee solo los últimos 90 días en vivo y trae períodos más viejos únicamente cuando los pedís en Historial, Caja o Resumen.

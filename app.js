@@ -11,9 +11,11 @@
 /*PURE-START*/
 // ---------- constantes ----------
 // Medios para registros NUEVOS. Débito y crédito solo existen en registros históricos y se conservan tal cual.
-const MEDIOS = [['efectivo','Efectivo'],['transferencia','Transferencia / electrónico'],['fiado','Fiado']];
-const MEDIO_KEYS = ['efectivo','transferencia','debito','credito','fiado'];
-const MEDIO_TXT = { efectivo:'Efectivo', transferencia:'Transferencia', debito:'Débito', credito:'Crédito', fiado:'Fiado' };
+const MEDIOS = [['efectivo','Efectivo'],['transferencia','Transferencia'],['fiado','Fiado']];
+const MEDIOS_VENTA = MEDIOS.concat([['combinado','Combinar pagos']]);
+const MEDIO_KEYS = ['efectivo','transferencia','debito','credito','fiado','combinado'];
+const MEDIO_TXT = { efectivo:'Efectivo', transferencia:'Transferencia', debito:'Débito', credito:'Crédito', fiado:'Fiado', combinado:'Combinado' };
+const MEDIOS_CAJA = ['efectivo','transferencia','debito','credito'];
 const MEDIOS_COBRO = MEDIOS.filter(m => m[0] !== 'fiado');
 const EGRESOS = [['gasto','Gasto operativo'],['compra','Compra de mercadería'],['retiro','Retiro personal'],['proveedor','Pago a proveedor'],['otro','Otro egreso']];
 const EGR_TXT = Object.fromEntries(EGRESOS);
@@ -23,9 +25,11 @@ const DEF_CFG = {
     {id:'hermano', nombre:'Ramiro', cats:['cigarrillos','gas']},
     {id:'madre', nombre:'Mamá', cats:['general']}
   ],
+  // Categorías editables. `resp` es solo una sugerencia para el cierre de caja. `baja` = eliminada (se conserva para el historial).
   categorias:[
-    {id:'general', nombre:'Mercadería general'},{id:'avicolas', nombre:'Avícolas'},{id:'bebidas', nombre:'Bebidas'},
-    {id:'cigarrillos', nombre:'Cigarrillos'},{id:'gas', nombre:'Garrafas de gas'},{id:'otros', nombre:'Otros'}
+    {id:'avicolas', nombre:'Productos avícolas', resp:'propietario'}, {id:'bebidas', nombre:'Bebidas', resp:'propietario'},
+    {id:'cigarrillos', nombre:'Cigarrillos', resp:'hermano'}, {id:'gas', nombre:'Garrafas', resp:'hermano'},
+    {id:'general', nombre:'Almacén general', resp:'madre'}, {id:'otros', nombre:'Otros', resp:'', baja:true}
   ],
   cuentas:[{id:'propietario', nombre:'Kevin'},{id:'hermano', nombre:'Ramiro'},{id:'madre', nombre:'Mamá'},{id:'otra', nombre:'Otra'}]
 };
@@ -158,10 +162,25 @@ function interpretar(msg){
 }
 
 // ---------- cálculos ----------
-/* Efecto de un movimiento en la cuenta corriente del cliente. */
-function efectoSaldo(m){
-  if (m.anulado || !m.clienteId) return 0;
-  return m.tipo === 'fiado' ? m.total : m.tipo === 'pago' ? -m.total : 0;
+/* Efecto de un movimiento en la cuenta corriente del cliente. Un fiado nuevo aporta solo su parte pendiente (`pend`);
+   los fiados de versiones anteriores aportan el total (lo recibido se registraba como un pago aparte). */
+function efecto(m){ return m.tipo === 'fiado' ? (m.pend != null ? m.pend : m.total) : m.tipo === 'pago' ? -m.total : 0; }
+function efectoSaldo(m){ return (m.anulado || !m.clienteId) ? 0 : efecto(m); }
+/* Parte de una venta fiada que sigue sin cobrarse al momento de registrarla. */
+function pendDe(m, rec){ return m.pend != null ? m.pend : Math.max(0, m.total - ((rec && rec.get(m.id)) || 0)); }
+/* Lo efectivamente recibido en una operación, por medio. Lo fiado nunca es dinero recibido. */
+function compsPago(m){
+  if (m.tipo === 'pago') return [{ medio:m.medio, importe:m.total }];
+  const ps = (Array.isArray(m.pagos) ? m.pagos : []).filter(p => p && MEDIOS_CAJA.includes(p.medio) && Number(p.importe) > 0).map(p => ({ medio:p.medio, importe:round2(Number(p.importe)) }));
+  if (m.tipo === 'fiado') return m.pend != null ? ps : [];
+  const sum = round2(ps.reduce((x, p) => x + p.importe, 0));
+  if (ps.length && Math.abs(sum - m.total) < 0.005) return ps;
+  return [{ medio: MEDIOS_CAJA.includes(m.medio) ? m.medio : 'efectivo', importe:m.total }];
+}
+/* Los componentes de pago tienen que sumar exactamente el total. */
+function validarPagos(total, p){
+  const suma = round2((p.efectivo || 0) + (p.transferencia || 0) + (p.fiado || 0)), dif = round2(total - suma);
+  return { suma, dif, ok: suma > 0 && Math.abs(dif) < 0.005 };
 }
 /* Partes de un movimiento por responsable/categoría (hoy una sola; listo para varias). */
 function partesDe(m){
@@ -183,8 +202,11 @@ function calcularCaja(movs){
   const rec = recibidoPorRef(movs);
   for (const m of movs){
     if (m.anulado) continue;
-    if (m.tipo === 'venta'){ r.ventas += m.total; r.nVentas++; if (r.porMedio[m.medio] != null) r.porMedio[m.medio] += m.total; }
-    else if (m.tipo === 'fiado'){ r.ventas += m.total; r.nVentas++; r.fiadas += Math.max(0, m.total - (rec.get(m.id) || 0)); }
+    if (m.tipo === 'venta' || m.tipo === 'fiado'){
+      r.ventas += m.total; r.nVentas++;
+      for (const p of compsPago(m)) r.porMedio[p.medio] += p.importe;   // solo lo recibido de verdad
+      if (m.tipo === 'fiado') r.fiadas += pendDe(m, rec);
+    }
     else if (m.tipo === 'pago'){
       if (m.origen === 'venta'){ if (r.porMedio[m.medio] != null) r.porMedio[m.medio] += m.total; }
       else { r.cobros += m.total; if (r.cobrosMedio[m.medio] != null) r.cobrosMedio[m.medio] += m.total; }
@@ -215,7 +237,7 @@ function resumir(movs){
       const ratio = m.total ? p.importe / m.total : 1;
       if (m.tipo === 'venta' || m.tipo === 'fiado'){
         r.ventas += p.importe; c.ventas += p.importe;
-        if (m.tipo === 'fiado'){ const pend = Math.max(0, m.total - (rec.get(m.id) || 0)) * ratio; r.fiado += pend; c.fiado += pend; }
+        if (m.tipo === 'fiado'){ const pend = pendDe(m, rec) * ratio; r.fiado += pend; c.fiado += pend; }
       } else if (m.tipo === 'pago' && m.origen !== 'venta'){ r.cobros += p.importe; c.cobros += p.importe; }
       else if (m.tipo === 'egreso'){
         if (m.sub === 'retiro'){ r.retiros += p.importe; c.retiros += p.importe; } else { r.egr += p.importe; c.egr += p.importe; }
@@ -233,25 +255,38 @@ function asigValida(m, a){
   const s = a.partes.reduce((x, p) => x + (Number(p.importe) || 0), 0);
   return Math.abs(s - m.total) < 0.005;
 }
+/* Una compra con varios artículos es UN movimiento comercial, pero cada artículo es una unidad de distribución propia
+   (id «movimiento~n»). Si el movimiento ya tiene una asignación válida completa (datos anteriores) se lo trata entero. */
+function unidadesDe(m, asigs){
+  const its = Array.isArray(m.items) ? m.items : [];
+  const multi = (m.tipo === 'venta' || m.tipo === 'fiado') && its.length > 1 && its.every(i => Number(i.m) > 0) &&
+    Math.abs(its.reduce((x, i) => x + Number(i.m), 0) - m.total) < 0.005;
+  if (!multi || (asigs && asigValida(m, asigs.get(m.id)))) return [m];
+  return its.map((it, i) => Object.assign({}, m, { id:m.id + '~' + i, movId:m.id, idx:i, n:its.length, esUnidad:true,
+    total:round2(it.m), importe:round2(it.m), desc:it.d || m.desc, cat:it.cat || '', resp:it.resp || '', reparto:[], items:[it] }));
+}
 /* Reparte los movimientos de un conjunto entre columnas. Lo que no tiene asignación válida queda pendiente.
-   Nada se cuenta dos veces: cada movimiento aporta su total, repartido en partes, o queda pendiente. */
+   Nada se cuenta dos veces: cada unidad aporta su importe, repartido en partes, o queda pendiente. */
 function distribuir(movs, asigs, respIds){
   const col = {}; respIds.forEach(id => { col[id] = { ing:0, egr:0, n:0, items:[] }; });
-  const pend = [], desact = [];
-  for (const m of movs){
-    if (!esDistribuible(m)) continue;
-    const a = asigs.get(m.id);
-    if (asigValida(m, a)){
-      for (const p of a.partes){
-        const c = col[p.resp] || (col[p.resp] = { ing:0, egr:0, n:0, items:[] });
-        const imp = round2(Number(p.importe));
-        if (m.tipo === 'egreso') c.egr += imp; else c.ing += imp;
-        c.n++; c.items.push({ m, importe:imp, dividido:a.partes.length > 1 });
-      }
-    } else { pend.push(m); if (a && a.estado === 'asignado' && a.partes && a.partes.length) desact.push(m.id); }
+  const pend = [], desact = [], units = new Map();
+  for (const m0 of movs){
+    if (!esDistribuible(m0)) continue;
+    for (const m of unidadesDe(m0, asigs)){
+      units.set(m.id, m);
+      const a = asigs.get(m.id);
+      if (asigValida(m, a)){
+        for (const p of a.partes){
+          const c = col[p.resp] || (col[p.resp] = { ing:0, egr:0, n:0, items:[] });
+          const imp = round2(Number(p.importe));
+          if (m.tipo === 'egreso') c.egr += imp; else c.ing += imp;
+          c.n++; c.items.push({ m, importe:imp, dividido:a.partes.length > 1 });
+        }
+      } else { pend.push(m); if (a && a.estado === 'asignado' && a.partes && a.partes.length) desact.push(m.id); }
+    }
   }
   for (const k in col){ col[k].ing = round2(col[k].ing); col[k].egr = round2(col[k].egr); col[k].neto = round2(col[k].ing - col[k].egr); }
-  return { col, pend, desact };
+  return { col, pend, desact, units };
 }
 /* Aplica los cobros de deuda de un cliente a sus fiados más antiguos, para saber a qué venta original corresponde cada cobro. */
 function aplicarCobros(movsCli){
@@ -259,7 +294,7 @@ function aplicarCobros(movsCli){
   const ini = new Map();
   vivos.forEach(m => { if (m.tipo === 'pago' && m.origen === 'venta' && m.ref) ini.set(m.ref, (ini.get(m.ref) || 0) + m.total); });
   const orden = (a, b) => a.fecha - b.fecha || a.creado - b.creado;
-  const fiados = vivos.filter(m => m.tipo === 'fiado').sort(orden).map(m => ({ m, resta:round2(m.total - (ini.get(m.id) || 0)) }));
+  const fiados = vivos.filter(m => m.tipo === 'fiado').sort(orden).map(m => ({ m, resta: m.pend != null ? round2(m.pend) : round2(m.total - (ini.get(m.id) || 0)) }));
   const res = new Map();
   for (const c of vivos.filter(m => m.tipo === 'pago' && m.origen !== 'venta').sort(orden)){
     let rest = c.total; const partes = [];
@@ -306,7 +341,8 @@ const S = {
   movs:new Map(), extra:new Map(), mapa:new Map(), lista:[], recPorRef:new Map(),
   clientes:new Map(), cierres:[], deuda:0, ventana:0,
   view:'anotar', cliSel:null, cliMovs:[], unCli:null, modo:'fiado', verAlDia:false, anulando:null,
-  F:{ tipo:'venta', medio:'efectivo', id:null, sinMotivo:false },
+  F:{ tipo:'venta', medio:'efectivo', id:null, sinMotivo:false, carrito:[], enviados:new Set(), confirmando:false, pend:null },
+  catDel:null,
   H:{ limit:100, cargados:new Set(), cargando:false },
   R:{ periodo:'hoy' }, C:{ dia:'', fondoTocado:false, abierto:null, cargados:new Set() },
   parsed:null, guardando:false, edit:null, restaurar:null,
@@ -325,10 +361,10 @@ function toast(msg, err){
 const respNombre = id => { const r = S.cfg.responsables.find(x => x.id === id); return r ? r.nombre : (id || ''); };
 const catNombre = id => { const c = S.cfg.categorias.find(x => x.id === id); return c ? c.nombre : (id || ''); };
 const cuentaNombre = id => { const c = S.cfg.cuentas.find(x => x.id === id); return c ? c.nombre : (id || ''); };
-const catsDe = resp => {
-  const r = S.cfg.responsables.find(x => x.id === resp);
-  return r ? r.cats.map(id => [id, catNombre(id)]) : S.cfg.categorias.map(c => [c.id, c.nombre]);
-};
+const catActivas = () => S.cfg.categorias.filter(c => !c.baja);
+/* Responsable sugerido por la categoría (solo una sugerencia). */
+const catResp = id => { const c = S.cfg.categorias.find(x => x.id === id); return c && c.resp && S.cfg.responsables.some(r => r.id === c.resp) ? c.resp : ''; };
+const itemsTxt = its => (its || []).map(i => i.d + ' ' + money(i.m) + (i.cat ? ' [' + catNombre(i.cat) + ']' : '')).join(' · ');
 
 // ---------- lectura de documentos ----------
 function leerMov(d){
@@ -337,22 +373,28 @@ function leerMov(d){
   const tot = Math.abs(Number(x.total) || 0);
   let importe = Number(x.importe);
   if (x.importe == null || !isFinite(importe)) importe = tipo === 'egreso' ? -tot : tot;
-  const items = Array.isArray(x.items) ? x.items.map(i => ({ d:String((i && i.d) || ''), m:Number(i && i.m) || 0 })) : [];
+  const items = Array.isArray(x.items) ? x.items.map(i => ({ d:String((i && i.d) || ''), m:Number(i && i.m) || 0, cat:String((i && i.cat) || ''), resp:String((i && i.resp) || '') })) : [];
   const desc = typeof x.desc === 'string' ? x.desc : (typeof x.detalle === 'string' && x.detalle ? x.detalle : items.map(i => i.d).filter(Boolean).join(' · '));
   let medio = x.medio;
-  if (tipo === 'fiado') medio = 'fiado'; else if (!MEDIO_KEYS.includes(medio) || medio === 'fiado') medio = 'efectivo';
+  if (tipo === 'fiado') medio = x.medio === 'combinado' ? 'combinado' : 'fiado';
+  else if (tipo === 'venta' && medio === 'combinado') medio = 'combinado';
+  else if (!MEDIO_KEYS.includes(medio) || medio === 'fiado' || medio === 'combinado') medio = 'efectivo';
+  const pagos = Array.isArray(x.pagos) ? x.pagos.filter(p => p && MEDIO_KEYS.includes(p.medio) && Math.abs(Number(p.importe)) > 0)
+    .map(p => ({ medio:p.medio, importe:round2(Math.abs(Number(p.importe))), cuentaId:String(p.cuentaId || ''), titular:String(p.titular || '') })) : [];
+  const pend = tipo === 'fiado' && x.pend != null && isFinite(Number(x.pend)) ? Math.max(0, round2(Number(x.pend))) : null;
   const creado = Number(x.creado) || 0;
   const s = k => (typeof x[k] === 'string' && x[k]) ? x[k] : '';
   return {
     id:d.id, tipo, sub: tipo === 'egreso' ? (EGR_TXT[x.sub] ? x.sub : 'otro') : '',
     fecha:Number(x.fecha) || 0, creado, modificado:Number(x.modificado) || creado,
-    por:s('por'), porUid:s('porUid'), desc, detalles:s('detalles'), importe, total:Math.abs(importe), medio, items,
+    por:s('por'), porUid:s('porUid'), desc, detalles:s('detalles'), importe, total:Math.abs(importe), medio, items, pagos, pend,
     clienteId:x.clienteId || null, clienteNombre:s('clienteNombre'),
     resp:s('resp'), cat:s('cat'), reparto:Array.isArray(x.reparto) ? x.reparto : [],
     titular:s('titular'), alias:s('alias'), cuentaId:s('cuentaId'), retiroPor:s('retiroPor'),
-    ref:x.ref || null, origen: x.origen || (tipo === 'pago' ? 'deuda' : ''),
+    ref:x.ref || null, origen: x.origen || (tipo === 'pago' ? 'deuda' : ''), aplicaciones:Array.isArray(x.aplicaciones) ? x.aplicaciones : [],
     anulado:x.anulado === true, anuladoPor:s('anuladoPor'), anuladoEn:Number(x.anuladoEn) || 0, cascada:x.anuladoCascada === true,
-    historial:Array.isArray(x.historial) ? x.historial : [], autorChat:s('autorChat'), clave:s('clave')
+    historial:Array.isArray(x.historial) ? x.historial : [], autorChat:s('autorChat'), clave:s('clave'),
+    sync:!(d.metadata && d.metadata.hasPendingWrites)
   };
 }
 function leerCliente(d){
@@ -383,6 +425,13 @@ function aplicarConfig(docs){
       DEF_CFG.cuentas.forEach(d => { if (!cu.some(c => c.id === d.id)) cu.push({ id:d.id, nombre:d.nombre }); });
       cfg.cuentas = cu;
     }
+    if (Array.isArray(x.categorias) && x.categorias.length){
+      const ca = x.categorias.filter(c => c && c.id && typeof c.nombre === 'string' && c.nombre.trim())
+        .map(c => ({ id:String(c.id), nombre:c.nombre.trim(), resp:typeof c.resp === 'string' ? c.resp : '', baja:c.baja === true }));
+      // las categorías de versiones anteriores siguen existiendo (para que el historial muestre su nombre)
+      DEF_CFG.categorias.forEach(d => { if (!ca.some(c => c.id === d.id)) ca.push({ id:d.id, nombre:d.nombre, resp:d.resp || '', baja:true }); });
+      cfg.categorias = ca;
+    }
   }
   S.cfg = cfg;
 }
@@ -391,28 +440,37 @@ function aplicarConfig(docs){
 function docMov(o){
   const now = Date.now();
   const imp = round2(o.importe), abs = Math.abs(imp);
-  const medio = o.tipo === 'fiado' ? 'fiado' : o.medio;
+  const fiado = o.tipo === 'fiado';
+  const medio = fiado ? (o.medio === 'combinado' ? 'combinado' : 'fiado') : (o.medio || 'efectivo');
+  const items = o.items ? o.items.map(i => ({ d:i.d, m:round2(i.m), cat:i.cat || '', resp:i.resp || '' }))
+                        : [{ d:o.desc || '', m:abs, cat:o.cat || '', resp:o.resp || '' }];
+  const pagos = o.pagos || (fiado ? [{ medio:'fiado', importe:abs }] : [{ medio, importe:imp }]);
+  let cat = o.cat || null, resp = o.resp || null, reparto;
+  if (items.length > 1){
+    const cs = [...new Set(items.map(i => i.cat))], rs = [...new Set(items.map(i => i.resp))];
+    cat = cs.length === 1 && cs[0] ? cs[0] : null; resp = rs.length === 1 && rs[0] ? rs[0] : null;
+    reparto = items.map(i => ({ resp:i.resp || null, cat:i.cat || null, importe:i.m }));
+  } else reparto = (resp || cat) ? [{ resp, cat, importe:abs }] : [];
   return {
     tipo:o.tipo, sub:o.sub || null, fecha:o.fecha || now, creado:now, modificado:now, por:S.nombre || null, porUid:S.uid || null,
     desc:o.desc || '', detalle:o.desc || '', detalles:o.detalles || '',
-    items:o.items || [{ d:o.desc || '', m:abs }], total:abs, importe:imp, medio,
-    pagos:o.tipo === 'fiado' ? [] : [{ medio, importe:imp }],
+    items, total:abs, importe:imp, medio, pagos, pend: fiado ? round2(o.pend != null ? o.pend : abs) : null,
     clienteId:o.clienteId || null, clienteNombre:o.clienteNombre || null,
-    resp:o.resp || null, cat:o.cat || null,
-    reparto:(o.resp || o.cat) ? [{ resp:o.resp || null, cat:o.cat || null, importe:abs }] : [],
+    resp, cat, reparto,
     titular:o.titular || null, alias:o.alias || null, cuentaId:o.cuentaId || null, retiroPor:o.retiroPor || null,
-    ref:o.ref || null, origen:o.origen || null, anulado:false, historial:[],
-    autorChat:o.autorChat || null, clave:o.clave || null, v:2
+    ref:o.ref || null, aplicaciones:o.aplicaciones || null, origen:o.origen || null, anulado:false, historial:[],
+    autorChat:o.autorChat || null, clave:o.clave || null, v:3
   };
 }
-/* Escribe movimientos y actualiza los saldos de los clientes en el mismo lote.
-   docs: [{id, data}]; nuevos: Map(clienteId -> {nombre, provisorio}) de clientes a crear. */
+/* Escribe movimientos y actualiza los saldos de los clientes en el mismo lote (todo o nada).
+   docs: [{id, data}]; nuevos: Map(clienteId -> {nombre, provisorio}) de clientes a crear.
+   Devuelve una promesa que se cumple cuando Firestore confirma (sin señal queda pendiente y el movimiento figura «sin sincronizar»). */
 function escribir(docs, nuevos){
-  const saldos = new Map(), ultimos = new Map();
+  const saldos = new Map(), ultimos = new Map(), ps = [];
   for (const d of docs){
     const m = d.data;
     if (!m.clienteId) continue;
-    const ef = m.tipo === 'fiado' ? m.total : m.tipo === 'pago' ? -m.total : 0;
+    const ef = efecto(m);
     if (ef) saldos.set(m.clienteId, (saldos.get(m.clienteId) || 0) + ef);
     ultimos.set(m.clienteId, Math.max(ultimos.get(m.clienteId) || 0, m.fecha));
   }
@@ -430,8 +488,9 @@ function escribir(docs, nuevos){
         b.merge('clientes', cid, patch);
       });
     }
-    b.commit();
+    ps.push(b.commit());
   }
+  return Promise.all(ps);
 }
 function existeCliente(nombre){
   const n = norm(nombre);
@@ -465,7 +524,7 @@ function cambiarAnulacion(m, anular){
     else Object.assign(patch, { anuladoCascada:false });
     b.update('movimientos', x.id, patch);
     if (x.clienteId){
-      const ef = x.tipo === 'fiado' ? x.total : x.tipo === 'pago' ? -x.total : 0;
+      const ef = efecto(x);
       if (ef) deltas.set(x.clienteId, (deltas.get(x.clienteId) || 0) + (anular ? -ef : ef));
     }
   }
@@ -477,26 +536,48 @@ function cambiarAnulacion(m, anular){
 function rectificar(m, c){
   const antes = {}, desp = {};
   for (const k of Object.keys(c)){
+    if (k === 'items'){ const a = itemsTxt(m.items), b = itemsTxt(c.items); if (a !== b){ antes.items = a; desp.items = b; } continue; }
     if (JSON.stringify(c[k]) !== JSON.stringify(m[k] == null ? '' : m[k]) && !(c[k] === '' && !m[k])){ antes[k] = m[k] == null ? '' : m[k]; desp[k] = c[k]; }
   }
   if (!Object.keys(desp).length) return false;
   const now = Date.now(), p = { modificado:now };
-  const d = Object.assign({}, m, c);
+  const d = Object.assign({}, m, c), total = Math.abs(d.importe);
   if ('desc' in desp){ p.desc = d.desc; p.detalle = d.desc; }
   if ('detalles' in desp) p.detalles = d.detalles;
-  if ('importe' in desp || 'desc' in desp){ p.items = [{ d:d.desc, m:Math.abs(d.importe) }]; }
-  if ('importe' in desp){ p.importe = d.importe; p.total = Math.abs(d.importe); }
-  if ('importe' in desp || 'medio' in desp){ p.medio = m.tipo === 'fiado' ? 'fiado' : d.medio; p.pagos = m.tipo === 'fiado' ? [] : [{ medio:d.medio, importe:d.importe }]; }
-  ['sub','titular','alias','cuentaId','retiroPor'].forEach(k => { if (k in desp) p[k] = d[k] || null; });
-  if ('resp' in desp || 'cat' in desp || 'importe' in desp){
-    p.resp = d.resp || null; p.cat = d.cat || null;
-    p.reparto = (d.resp || d.cat) ? [{ resp:d.resp || null, cat:d.cat || null, importe:Math.abs(d.importe) }] : [];
+  // artículos (cada uno conserva descripción, importe, categoría y responsable sugerido)
+  let items = null;
+  if (c.items && 'items' in desp) items = c.items;
+  else if (m.items.length <= 1 && ('desc' in desp || 'importe' in desp || 'cat' in desp || 'resp' in desp)) items = [{ d:d.desc, m:total, cat:d.cat || '', resp:d.resp || '' }];
+  if (items){
+    p.items = items.map(i => ({ d:i.d, m:round2(i.m), cat:i.cat || '', resp:i.resp || '' }));
+    if (items.length > 1){
+      const cs = [...new Set(items.map(i => i.cat || ''))], rs = [...new Set(items.map(i => i.resp || ''))];
+      p.cat = cs.length === 1 && cs[0] ? cs[0] : null; p.resp = rs.length === 1 && rs[0] ? rs[0] : null;
+      p.reparto = items.map(i => ({ resp:i.resp || null, cat:i.cat || null, importe:round2(i.m) }));
+      p.desc = items.map(i => i.d).join(' · '); p.detalle = p.desc;
+    } else {
+      p.cat = d.cat || null; p.resp = d.resp || null;
+      p.reparto = (p.cat || p.resp) ? [{ resp:p.resp, cat:p.cat, importe:total }] : [];
+    }
   }
+  if ('importe' in desp){ p.importe = d.importe; p.total = total; }
+  const unPago = !m.pagos || m.pagos.length <= 1;
+  if (('importe' in desp || 'medio' in desp) && unPago){
+    if (m.tipo === 'fiado'){ if (m.pend != null){ p.pend = total; p.pagos = [{ medio:'fiado', importe:total }]; } }
+    else {
+      p.medio = d.medio;
+      p.pagos = [Object.assign({ medio:d.medio, importe:d.importe }, d.medio === 'transferencia' ? { cuentaId:d.cuentaId || null, titular:d.titular || null } : {})];
+    }
+  }
+  ['sub','titular','alias','cuentaId','retiroPor'].forEach(k => { if (k in desp) p[k] = d[k] || null; });
+  if (('titular' in desp || 'cuentaId' in desp) && m.pagos && m.pagos.length && !('pagos' in p))
+    p.pagos = m.pagos.map(x => x.medio === 'transferencia' ? { medio:x.medio, importe:x.importe, cuentaId:d.cuentaId || null, titular:d.titular || null } : { medio:x.medio, importe:x.importe });
   p.historial = S.db.union(histEntry(antes, desp));
   const b = S.db.batch();
   b.update('movimientos', m.id, p);
   if ('importe' in desp && m.clienteId && !m.anulado){
-    const dl = (m.tipo === 'fiado' ? 1 : m.tipo === 'pago' ? -1 : 0) * (Math.abs(d.importe) - m.total);
+    const m2 = Object.assign({}, m, { total, pend: (m.tipo === 'fiado' && m.pend != null) ? total : m.pend });
+    const dl = efecto(m2) - efecto(m);
     if (dl) b.merge('clientes', m.clienteId, { saldo:S.db.inc(round2(dl)) });
   }
   b.commit();
@@ -504,38 +585,113 @@ function rectificar(m, c){
 }
 
 // ---------- pantalla: Anotar ----------
+const PG = { efectivo:'#pgEfectivo', transferencia:'#pgTransferencia', fiado:'#pgFiado' };
 function medioChips(){
-  const lista = S.F.tipo === 'venta' ? MEDIOS : MEDIOS_COBRO;
+  const lista = S.F.tipo === 'venta' ? MEDIOS_VENTA : MEDIOS_COBRO;
   if (!lista.some(m => m[0] === S.F.medio)) S.F.medio = 'efectivo';
   $('#oMedios').innerHTML = lista.map(m => '<button type="button" class="chipb" data-act="medio" data-v="' + m[0] + '" aria-pressed="' + (m[0] === S.F.medio) + '">' + esc(m[1]) + '</button>').join('');
 }
+/* Importes de los tres componentes del pago combinado; NaN si alguno está mal escrito. */
+function leerPagos(){
+  const o = {};
+  for (const k of Object.keys(PG)){
+    const v = $(PG[k]).value.trim();
+    if (!v){ o[k] = 0; continue; }
+    const i = leerImporte(v); o[k] = i && !i.neg ? i.v : NaN;
+  }
+  return o;
+}
+/* Artículo + importe + categoría que están escritos ahora en el formulario: null si está vacío, {error} si está incompleto. */
+function leerLinea(){
+  const d = $('#oArt').value.trim().replace(/\s+/g,' '), raw = $('#oImp').value.trim();
+  if (!d && !raw) return null;
+  if (!d) return { error:'Escribí el artículo o la descripción.' };
+  const imp = leerImporte(raw);
+  if (!imp) return { error:'Escribí un importe mayor a cero, por ejemplo 2500.' };
+  if (imp.neg) return { error:'Escribí el importe sin signo.' };
+  const cat = $('#oCat').value;
+  return { d, m:imp.v, cat, resp:catResp(cat) };
+}
+const totalCarrito = () => round2(S.F.carrito.reduce((x, i) => x + i.m, 0));
+function totalVenta(){ const l = leerLinea(); return round2(totalCarrito() + (l && !l.error ? l.m : 0)); }
+function renderCarrito(){
+  const c = S.F.carrito, ver = S.F.tipo === 'venta' && c.length > 0;
+  $('#bloqueCarrito').hidden = !ver;
+  $('#btnAgCarrito').hidden = S.F.tipo !== 'venta';
+  if (!ver) return;
+  $('#carritoLista').innerHTML = c.map((i, k) => '<li><div class="c-d"><b>' + esc(i.d) + '</b><small>' + esc(i.cat ? catNombre(i.cat) : 'Sin categoría') + (i.resp ? ' · sugiere ' + esc(respNombre(i.resp)) : '') + '</small></div>' +
+    '<span class="num monto-venta">' + money(i.m) + '</span>' +
+    '<button type="button" class="btn-mini" data-act="carritoEd" data-i="' + k + '" aria-label="Modificar ' + esc(i.d) + '">✎</button>' +
+    '<button type="button" class="btn-mini" data-act="carritoDel" data-i="' + k + '" aria-label="Quitar ' + esc(i.d) + '">✕</button></li>').join('');
+  $('#carritoN').textContent = '(' + pl(c.length, 'artículo', 'artículos') + ')';
+  $('#carritoTotal').textContent = money(totalCarrito());
+}
+function carritoAgregar(){
+  const l = leerLinea();
+  if (!l){ mostrarError('Escribí el artículo y su importe para agregarlo al carrito.'); $('#oArt').focus(); return; }
+  if (l.error){ mostrarError(l.error); return; }
+  S.F.carrito.push(l); mostrarError('');
+  $('#oArt').value = ''; $('#oImp').value = '';
+  aplicarForm(); $('#oArt').focus();
+}
+function carritoQuitar(k){ S.F.carrito.splice(k, 1); aplicarForm(); }
+function carritoEditar(k){
+  if (leerLinea()){ toast('Agregá primero el artículo que estás escribiendo.', true); return; }
+  const i = S.F.carrito.splice(k, 1)[0]; if (!i) return;
+  $('#oArt').value = i.d; $('#oImp').value = String(i.m).replace('.', ',');
+  if ([...$('#oCat').options].some(o => o.value === i.cat)) $('#oCat').value = i.cat; else $('#oCat').value = '';
+  aplicarForm(); $('#oImp').focus();
+}
+function actualizarPagos(){
+  const comb = S.F.tipo === 'venta' && S.F.medio === 'combinado';
+  $('#bloquePagos').hidden = !comb;
+  if (!comb) return;
+  const total = totalVenta(), p = leerPagos(), el = $('#pagosDif');
+  $('#pagosTot').innerHTML = total > 0 ? 'Total de la operación: <b class="num">' + money(total) + '</b>' : 'Cargá primero los artículos: el total sale de ahí.';
+  if (Object.values(p).some(isNaN)){ el.className = 'small debe'; el.textContent = 'Revisá los importes: alguno no es válido.'; return; }
+  if (!total){ el.textContent = ''; return; }
+  const v = validarPagos(total, p);
+  el.className = 'small ' + (v.ok ? 'favor' : 'debe');
+  el.textContent = v.ok ? '✔ Los pagos suman el total.' : v.dif > 0 ? 'Faltan ' + money(v.dif) + ' para completar el total.' : v.suma === 0 ? 'Repartí el total entre los medios de pago.' : 'Sobran ' + money(-v.dif) + ' respecto del total.';
+}
+function pagoResto(k){
+  const total = totalVenta(), p = leerPagos(); delete p[k];
+  if (Object.values(p).some(isNaN)){ return; }
+  const otros = round2(Object.values(p).reduce((x, v) => x + v, 0));
+  const r = round2(total - otros);
+  $(PG[k]).value = r > 0 ? String(r).replace('.', ',') : '';
+  aplicarForm();
+}
 function aplicarForm(){
-  const t = S.F.tipo, med = S.F.medio;
+  const t = S.F.tipo, med = S.F.medio, venta = t === 'venta';
   $$('[data-act="optipo"]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === t)));
   medioChips();
   const pref = $('#oPref'); pref.textContent = t === 'egreso' ? '− $' : '$'; pref.className = t === 'egreso' ? 'neg' : '';
+  $('#wCat').hidden = !venta;
   $('#bloqueEgreso').hidden = t !== 'egreso';
   const sub = $('#oSub').value;
   $('#bloqueRetiro').hidden = t !== 'egreso';
   $('#hintEgreso').textContent = t !== 'egreso' ? '' : (sub === 'retiro' ? 'Escribí el importe sin signo: se resta solo de la caja y no cuenta como gasto del negocio. Indicá quién retira.'
     : 'Escribí el importe sin signo: se resta solo. Se descuenta del efectivo o de la cuenta según el medio de salida.');
-  $('#bloqueTransf').hidden = med !== 'transferencia';
+  const comb = venta && med === 'combinado', pg = comb ? leerPagos() : null;
+  const conTransf = med === 'transferencia' || (comb && pg.transferencia > 0), conFiado = (venta && med === 'fiado') || (comb && pg.fiado > 0);
+  $('#bloqueTransf').hidden = !conTransf;
   $('#wTitular').hidden = t === 'egreso';
   $('#lblCuenta').textContent = t === 'egreso' ? 'Cuenta de origen' : 'Cuenta receptora';
   $('#lblMedio').textContent = t === 'egreso' ? 'Medio de salida' : t === 'cobro' ? 'Medio del cobro' : 'Medio de pago';
   $('#lblDet').innerHTML = (t === 'egreso' ? 'Motivo' : 'Detalles') + ' <span class="muted">(opcional)</span>';
   if (t === 'egreso' && !$('#oRetiro').value){ const r = miResp(); if (r) $('#oRetiro').value = r; }
-  const fiado = t === 'venta' && med === 'fiado', cobro = t === 'cobro';
-  $('#bloqueCliente').hidden = !(fiado || cobro);
-  $('#bloqueRecibido').hidden = !fiado;
-  $('#btnSinNombre').hidden = !fiado;
+  const cobro = t === 'cobro';
+  $('#bloqueCliente').hidden = !(conFiado || cobro);
+  $('#bloqueRecibido').hidden = true;      // el pago parcial ahora se hace con «Combinar pagos»
+  $('#btnSinNombre').hidden = !conFiado;
   $('#oArt').placeholder = cobro ? 'Opcional. Ej.: Pago de cuenta' : t === 'egreso' ? 'Ej.: Flete, bolsas, compra de pollos' : 'Ej.: Supremas de pollo 1 kg';
-  $('#btnAgregar').textContent = t === 'egreso' ? 'Agregar egreso' : cobro ? 'Registrar cobro' : fiado ? 'Agregar fiado' : 'Agregar';
-  actualizarSaldoHint(); actualizarPend();
+  const n = S.F.carrito.length, tot = totalVenta();
+  $('#btnAgregar').textContent = t === 'egreso' ? 'Agregar egreso' : cobro ? 'Registrar cobro' : (n || tot ? 'Revisar y confirmar' + (tot ? ' · ' + money(tot) : '') : 'Revisar y confirmar');
+  renderCarrito(); actualizarPagos(); actualizarSaldoHint();
 }
 function llenarSelectores(){
-  const respSel = '';
-  $('#oResp').innerHTML = opts(S.cfg.responsables.map(r => [r.id, r.nombre]), respSel, 'Sin asignar');
+  $('#oResp').innerHTML = opts(S.cfg.responsables.map(r => [r.id, r.nombre]), '', 'Sin asignar');
   llenarCat();
   const cuentas = S.cfg.cuentas.map(c => [c.id, c.nombre]);
   $('#oCuenta').innerHTML = opts(cuentas, $('#oCuenta').value, 'Sin especificar');
@@ -545,12 +701,12 @@ function llenarSelectores(){
   $('#mMedio').innerHTML = opts(MEDIOS_COBRO, $('#mMedio').value || 'efectivo');
   $('#hMedio').innerHTML = opts([...MEDIOS, ['debito','Débito (histórico)'], ['credito','Crédito (histórico)']], $('#hMedio').value, 'Todos');
   $('#hResp').innerHTML = opts(S.cfg.responsables.map(r => [r.id, r.nombre]), $('#hResp').value, 'Todos');
-  $('#hCat').innerHTML = opts(S.cfg.categorias.map(c => [c.id, c.nombre]), $('#hCat').value, 'Todas');
+  $('#hCat').innerHTML = opts(S.cfg.categorias.map(c => [c.id, c.nombre + (c.baja ? ' (eliminada)' : '')]), $('#hCat').value, 'Todas');
+  $('#catNuevaResp').innerHTML = opts(S.cfg.responsables.map(r => [r.id, r.nombre]), $('#catNuevaResp').value, 'Sin responsable');
 }
 function llenarCat(){
-  const resp = $('#oResp').value;
-  const prev = $('#oCat').value, lista = catsDe(resp);
-  $('#oCat').innerHTML = opts(lista, lista.some(c => c[0] === prev) ? prev : (resp ? lista[0][0] : ''), 'Sin categoría');
+  const prev = $('#oCat').value, lista = catActivas().map(c => [c.id, c.nombre]);
+  $('#oCat').innerHTML = opts(lista, lista.some(c => c[0] === prev) ? prev : '', 'Sin categoría');
 }
 function actualizarSaldoHint(){
   const el = $('#hintSaldo');
@@ -561,36 +717,113 @@ function actualizarSaldoHint(){
   if (r.nuevo) el.textContent = S.F.tipo === 'cobro' ? 'Ese cliente no tiene cuenta todavía.' : 'Cliente nuevo: se crea su cuenta corriente.';
   else { const c = S.clientes.get(r.id); el.textContent = c.nombre + (c.saldo > 0 ? ' debe ' + money(c.saldo) : c.saldo < 0 ? ' tiene saldo a favor de ' + money(-c.saldo) : ' está al día') + '.'; }
 }
-function actualizarPend(){
-  const el = $('#txtPend');
-  if ($('#bloqueRecibido').hidden){ el.textContent = ''; return; }
-  const imp = leerImporte($('#oImp').value), rec = $('#oRec').value.trim() ? leerImporte($('#oRec').value) : { v:0 };
-  if (!imp){ el.textContent = ''; return; }
-  if (!rec){ el.textContent = 'El importe recibido no es válido.'; el.className = 'small debe'; return; }
-  el.className = 'small';
-  el.textContent = rec.v > imp.v ? 'Lo recibido no puede superar el importe de la operación.' :
-    'Total ' + money(imp.v) + ' · recibido ' + money(rec.v) + ' · queda pendiente ' + money(round2(imp.v - rec.v)) + '.';
-  if (rec.v > imp.v) el.className = 'small debe';
-}
+function actualizarPend(){}
 function mostrarError(msg){ const e = $('#oError'); e.textContent = msg || ''; e.hidden = !msg; }
 function nuevoIdForm(){ S.F.id = S.db ? S.db.nuevoId('movimientos') : null; }
+/* A qué ventas fiadas corresponde un cobro (las más antiguas primero). Se guarda en el cobro como referencia a la venta original. */
+function aplicacionesCobro(cid, monto){
+  const cargado = S.cliCargado === cid ? S.cliMovs : null;
+  const base = cargado || S.cliCache.get(cid) || S.lista.filter(m => m.clienteId === cid);
+  const nuevo = { id:'__nuevo', tipo:'pago', origen:'deuda', total:monto, fecha:Date.now(), creado:Date.now(), anulado:false, clienteId:cid };
+  const partes = aplicarCobros(base.concat([nuevo])).get('__nuevo') || [];
+  const lista = partes.filter(p => p.fiado).map(p => ({ ref:p.fiado.id, importe:p.importe, desc:p.fiado.desc }));
+  return { ref: lista[0] ? lista[0].ref : null, lista };
+}
+/* Valida la venta (con carrito o suelta) y abre la hoja de confirmación. Nada se registra todavía. */
+function prepararVenta(){
+  const falla = m => { mostrarError(m); };
+  const l = leerLinea();
+  if (l && l.error){ falla(l.error); return; }
+  const items = S.F.carrito.slice(); if (l) items.push(l);
+  if (!items.length){ falla('Agregá al menos un artículo con su importe.'); $('#oArt').focus(); return; }
+  const total = round2(items.reduce((x, i) => x + i.m, 0));
+  let comps;
+  if (S.F.medio === 'combinado'){
+    const p = leerPagos();
+    if (Object.values(p).some(isNaN)){ falla('Revisá los importes de los pagos: alguno no es válido.'); return; }
+    const v = validarPagos(total, p);
+    if (!v.ok){ falla(v.suma === 0 ? 'Repartí el total entre los medios de pago.' : v.dif > 0 ? 'Faltan ' + money(v.dif) + ' para llegar al total de ' + money(total) + '.' : 'Sobran ' + money(-v.dif) + ': los pagos tienen que sumar exactamente ' + money(total) + '.'); return; }
+    comps = p;
+  } else comps = { efectivo:0, transferencia:0, fiado:0, [S.F.medio]:total };
+  let cliente = '';
+  if (comps.fiado > 0){
+    cliente = $('#oCliente').value.trim().replace(/\s+/g,' ');
+    if (!cliente){ falla('Lo fiado necesita el cliente. Si todavía no sabés el nombre, tocá «Sin nombre aún».'); $('#oCliente').focus(); return; }
+  }
+  const pagos = [];
+  if (comps.efectivo > 0) pagos.push({ medio:'efectivo', importe:comps.efectivo });
+  if (comps.transferencia > 0) pagos.push({ medio:'transferencia', importe:comps.transferencia, cuentaId:$('#oCuenta').value || '', titular:$('#oTitular').value.trim() });
+  if (comps.fiado > 0) pagos.push({ medio:'fiado', importe:comps.fiado });
+  mostrarError('');
+  if (!S.F.id) nuevoIdForm();
+  S.F.pend = { id:S.F.id, items, total, pagos, cliente, detalles:$('#oDet').value.trim() };
+  abrirConfirmacion();
+}
+function abrirConfirmacion(){
+  const P = S.F.pend, linea = (a, b, c, cls) => '<div class="conf-linea"><span>' + a + (c ? '<small>' + c + '</small>' : '') + '</span><b class="num ' + (cls || '') + '">' + b + '</b></div>';
+  let h = '<h3 style="margin:0 0 4px">' + pl(P.items.length, 'artículo', 'artículos') + '</h3>' +
+    P.items.map(i => linea(esc(i.d), money(i.m), esc(i.cat ? catNombre(i.cat) : 'Sin categoría') + (i.resp ? ' · sugiere ' + esc(respNombre(i.resp)) : ''))).join('') +
+    linea('<b>Total</b>', money(P.total), '', 'monto-venta');
+  h += '<h3 style="margin:12px 0 4px">Cómo se paga</h3>' + P.pagos.map(p => {
+    const extra = p.medio === 'transferencia' ? ['recibe ' + (p.cuentaId ? cuentaNombre(p.cuentaId) : 'cuenta sin especificar'), p.titular ? 'paga ' + p.titular : ''].filter(Boolean).join(' · ') : p.medio === 'fiado' ? 'queda pendiente en la cuenta de ' + P.cliente : '';
+    return linea(esc(MEDIO_TXT[p.medio]), money(p.importe), esc(extra), p.medio === 'fiado' ? 'monto-fiado' : 'monto-venta');
+  }).join('');
+  if (P.detalles) h += '<p class="small muted" style="margin-top:8px">' + esc(P.detalles) + '</p>';
+  $('#confTitulo').textContent = 'Confirmar ' + (P.items.length > 1 ? 'compra' : 'venta');
+  $('#confCuerpo').innerHTML = h; $('#confError').hidden = true; $('#confOk').disabled = false; $('#modalConf').hidden = false;
+}
+function cerrarConfirmacion(){ $('#modalConf').hidden = true; S.F.pend = null; S.F.confirmando = false; }
+/* Un solo lote atómico: la venta con todos sus artículos y componentes de pago, y la cuenta del cliente. */
+function confirmarVenta(){
+  const P = S.F.pend;
+  if (!P || S.F.confirmando || !S.db || !S.canWrite) return;
+  if (S.F.enviados.has(P.id)){ cerrarConfirmacion(); return; }     // pulsación repetida: ya se envió
+  S.F.confirmando = true; $('#confOk').disabled = true;
+  try {
+    const nuevos = new Map(), fi = P.pagos.find(p => p.medio === 'fiado'), tr = P.pagos.find(p => p.medio === 'transferencia');
+    let c = null;
+    if (fi) c = asegurarCliente(P.cliente, nuevos, /^sin identificar/i.test(P.cliente));
+    const o = { tipo: fi ? 'fiado' : 'venta', desc:P.items.map(i => i.d).join(' · '), items:P.items, importe:P.total,
+      medio: P.pagos.length > 1 ? 'combinado' : P.pagos[0].medio,
+      pagos:P.pagos.map(p => p.medio === 'transferencia' ? { medio:p.medio, importe:p.importe, cuentaId:p.cuentaId || null, titular:p.titular || null } : { medio:p.medio, importe:p.importe }),
+      pend: fi ? fi.importe : null, detalles:P.detalles,
+      titular: tr && tr.titular || null, cuentaId: tr && tr.cuentaId || null,
+      clienteId: c ? c.id : null, clienteNombre: c ? c.nombre : null };
+    if (P.items.length === 1){ o.cat = P.items[0].cat; o.resp = P.items[0].resp; }
+    S.F.enviados.add(P.id);
+    escribir([{ id:P.id, data:docMov(o) }], nuevos);
+    const simple = P.pagos.length === 1 && P.pagos[0].medio !== 'fiado' ? P.pagos[0].medio : null;
+    const ult = P.items[P.items.length - 1];
+    guardarPrefs(simple, ult.cat);
+    if (S.F.medio === 'fiado' || S.F.medio === 'combinado') S.F.medio = prefMedio();
+    S.F.carrito = []; S.F.sinMotivo = false; mostrarError('');
+    ['#oArt','#oImp','#oDet','#oTitular','#oRec','#oCliente','#pgEfectivo','#pgTransferencia','#pgFiado'].forEach(x => { $(x).value = ''; });
+    cerrarConfirmacion(); nuevoIdForm(); aplicarForm();
+    toast(P.items.length > 1 ? 'Compra registrada.' : 'Venta registrada.');
+    $('#oArt').focus(); programar();
+  } catch (err){
+    S.F.confirmando = false; S.F.enviados.delete(P.id); $('#confOk').disabled = false;
+    $('#confError').textContent = 'No se pudo registrar. Probá de nuevo.'; $('#confError').hidden = false;
+  }
+}
 function agregarOperacion(ev){
   ev.preventDefault();
   if (!S.db || !S.canWrite){ mostrarError('Todavía no hay conexión con la base. Esperá a que diga «Sincronizado».'); return; }
   const t = S.F.tipo, medio = S.F.medio;
+  if (t === 'venta'){ prepararVenta(); return; }
   const art = $('#oArt').value.trim().replace(/\s+/g,' ');
   const det = $('#oDet').value.trim();
   const imp = leerImporte($('#oImp').value);
   if (!imp){ mostrarError('Escribí un importe mayor a cero, por ejemplo 2500.'); $('#oImp').focus(); return; }
   if (imp.neg){ mostrarError('Escribí el importe sin signo: en los egresos la app lo resta sola.'); return; }
   if (t !== 'cobro' && !art){ mostrarError('Escribí el artículo o la descripción.'); $('#oArt').focus(); return; }
-  const resp = $('#oResp').value, cat = $('#oCat').value;
-  const base = { medio, desc:art, detalles:det, resp, cat };
+  const base = { medio, desc:art, detalles:det, resp:'', cat:'' };
   if (medio === 'transferencia'){
     base.titular = t === 'egreso' ? '' : $('#oTitular').value.trim(); base.cuentaId = $('#oCuenta').value;
   }
   const docs = [], nuevos = new Map();
   const idMov = S.F.id || S.db.nuevoId('movimientos');
+  if (S.F.enviados.has(idMov)) return;
   if (t === 'egreso'){
     const sub = $('#oSub').value || 'gasto';
     if (sub === 'retiro' && !$('#oRetiro').value){ mostrarError('Elegí quién hizo el retiro.'); return; }
@@ -598,36 +831,22 @@ function agregarOperacion(ev){
       S.F.sinMotivo = true; mostrarError('Conviene anotar el motivo en Detalles. Tocá otra vez el botón para guardar sin motivo.'); $('#oDet').focus(); return;
     }
     docs.push({ id:idMov, data:docMov(Object.assign(base, { tipo:'egreso', sub, importe:-imp.v, retiroPor: $('#oRetiro').value || null })) });
-  } else if (t === 'cobro'){
+  } else {
     const nom = $('#oCliente').value.trim();
     if (!nom){ mostrarError('Elegí el cliente que paga.'); $('#oCliente').focus(); return; }
     const r = existeCliente(nom);
     if (r.nuevo){ mostrarError('No existe una cuenta con ese nombre. Revisá el nombre o creá antes un fiado.'); return; }
-    docs.push({ id:idMov, data:docMov(Object.assign(base, { tipo:'pago', origen:'deuda', desc:art || 'Pago de cuenta corriente', importe:imp.v, clienteId:r.id, clienteNombre:r.nombre })) });
-  } else if (medio === 'fiado'){
-    const nom = $('#oCliente').value.trim().replace(/\s+/g,' ');
-    if (!nom){ mostrarError('Un fiado necesita el cliente. Si todavía no sabés el nombre, tocá «Sin nombre aún».'); $('#oCliente').focus(); return; }
-    const rec = $('#oRec').value.trim() ? leerImporte($('#oRec').value) : { v:0 };
-    if (!rec){ mostrarError('El importe recibido no es válido.'); return; }
-    if (rec.v > imp.v){ mostrarError('Lo recibido no puede ser mayor que el importe de la operación.'); return; }
-    const prov = /^sin identificar/i.test(nom);
-    const c = asegurarCliente(nom, nuevos, prov);
-    docs.push({ id:idMov, data:docMov(Object.assign(base, { tipo:'fiado', importe:imp.v, clienteId:c.id, clienteNombre:c.nombre, medio:'fiado', titular:null, alias:null, cuentaId:null })) });
-    if (rec.v > 0){
-      docs.push({ id:S.db.nuevoId('movimientos'), data:docMov({ tipo:'pago', origen:'venta', ref:idMov, desc:'Pago inicial: ' + art, importe:rec.v,
-        medio:$('#oRecMedio').value || 'efectivo', clienteId:c.id, clienteNombre:c.nombre, resp, cat }) });
-    }
-  } else {
-    docs.push({ id:idMov, data:docMov(Object.assign(base, { tipo:'venta', importe:imp.v })) });
+    const ap = aplicacionesCobro(r.id, imp.v);
+    docs.push({ id:idMov, data:docMov(Object.assign(base, { tipo:'pago', origen:'deuda', desc:art || 'Pago de cuenta corriente', importe:imp.v, clienteId:r.id, clienteNombre:r.nombre, ref:ap.ref, aplicaciones:ap.lista })) });
   }
+  S.F.enviados.add(idMov);
   escribir(docs, nuevos);
-  guardarPrefs(t === 'cobro' ? null : medio, t === 'venta' ? cat : null);
-  if (medio === 'fiado' && t === 'venta') S.F.medio = prefMedio();
+  guardarPrefs(t === 'cobro' ? null : medio, null);
   S.F.sinMotivo = false; mostrarError('');
-  ['#oArt','#oImp','#oDet','#oTitular','#oRec'].forEach(s => { $(s).value = ''; });
-  if (t === 'cobro' || medio === 'fiado') $('#oCliente').value = '';
+  ['#oArt','#oImp','#oDet','#oTitular','#oRec'].forEach(x => { $(x).value = ''; });
+  if (t === 'cobro') $('#oCliente').value = '';
   nuevoIdForm(); aplicarForm();
-  toast(t === 'egreso' ? 'Egreso agregado.' : t === 'cobro' ? 'Cobro registrado.' : 'Agregado.');
+  toast(t === 'egreso' ? 'Egreso agregado.' : 'Cobro registrado.');
   $('#oArt').focus();
   programar();
 }
@@ -638,6 +857,14 @@ function tipoPill(m){
   if (m.tipo === 'fiado') return ['fiado','Fiado'];
   if (m.tipo === 'pago') return ['pago', m.origen === 'venta' ? 'Pago inicial' : 'Cobro'];
   return ['egreso', m.sub === 'retiro' ? 'Retiro' : (EGR_TXT[m.sub] || 'Egreso')];
+}
+const recibidoDe = m => m.pend != null ? round2(m.total - m.pend) : (S.recPorRef.get(m.id) || 0);
+/* Texto del medio de pago: con componentes cuando son varios. */
+function medioTexto(m){
+  if (m.tipo === 'fiado' && m.pend == null) return 'Fiado';
+  if ((m.tipo === 'venta' || m.tipo === 'fiado') && m.pagos.length > 1) return m.pagos.map(p => (MEDIO_TXT[p.medio] || p.medio) + ' ' + money(p.importe)).join(' + ');
+  if (m.tipo === 'fiado') return 'Fiado';
+  return MEDIO_TXT[m.medio] || m.medio;
 }
 function filaMov(m, o){
   o = o || {};
@@ -651,20 +878,22 @@ function filaMov(m, o){
     else acc += '<button class="btn-mini" type="button" data-act="anular" data-id="' + esc(m.id) + '">Anular</button>';
   }
   const meta = [fmtHora(m.fecha)]; if (o.fechaCompleta) meta.unshift(fmtCorta(m.fecha));
-  if (m.resp) meta.push(respNombre(m.resp) + (m.cat ? ' · ' + catNombre(m.cat) : '')); else if (m.cat) meta.push(catNombre(m.cat));
-  const med = m.tipo === 'fiado' ? 'Fiado' : (MEDIO_TXT[m.medio] || m.medio);
+  if (m.items.length > 1){ const cs = [...new Set(m.items.map(i => i.cat).filter(Boolean))].map(catNombre); if (cs.length) meta.push(cs.join(' · ')); }
+  else if (m.resp) meta.push(respNombre(m.resp) + (m.cat ? ' · ' + catNombre(m.cat) : '')); else if (m.cat) meta.push(catNombre(m.cat));
+  const med = medioTexto(m);
   const tr = [m.titular, m.alias && ('alias ' + m.alias), m.cuentaId && cuentaNombre(m.cuentaId)].filter(Boolean).join(' · ');
   let imp = money(m.importe);
   if (m.tipo === 'egreso' && m.importe > 0) imp = money(-m.total);
   let sub = '';
-  if (m.tipo === 'fiado'){ const rec = S.recPorRef.get(m.id) || 0; sub = rec ? '<span class="l-meta">recibido ' + money(rec) + ' · pendiente ' + money(round2(m.total - rec)) + '</span>' : ''; }
+  if (m.tipo === 'fiado'){ const rec = recibidoDe(m); sub = '<span class="l-meta">' + (rec ? 'recibido ' + money(rec) + ' · ' : '') + 'pendiente ' + money(round2(m.total - rec)) + '</span>'; }
   const quien = m.autorChat || m.por;
+  const comp = m.items.length > 1 ? '<span class="l-meta">' + m.items.map(i => esc(i.d) + ' ' + money(i.m)).join(' · ') + '</span>' : '';
   const det = [m.detalles ? '<span class="l-det">' + esc(m.detalles) + '</span>' : '',
     '<span class="l-meta">' + (m.sub === 'retiro' && m.retiroPor ? 'Retiró ' + esc(respNombre(m.retiroPor)) + ' · ' : '') + (quien ? 'Registró ' + esc(quien) : '') +
       (m.modificado > m.creado + 1000 ? ' · editado ' + esc(fmtFechaHora(m.modificado)) : '') + (m.anulado ? ' · ANULADA' + (m.anuladoPor ? ' por ' + esc(m.anuladoPor) : '') : '') + '</span>',
-    acc ? '<div class="acciones">' + acc + '</div>' : ''].join('');
+    o.extra || '', acc ? '<div class="acciones">' + acc + '</div>' : ''].join('');
   return '<li class="lib-row' + (m.anulado ? ' anulado' : '') + '">' +
-    '<div class="c-art"><div class="l-top"><span class="pill pill-' + pc + '">' + esc(pt) + '</span>' + cli + '</div><b>' + esc(m.desc || 'Sin descripción') + '</b><span class="l-meta">' + esc(meta.join(' · ')) + '</span></div>' +
+    '<div class="c-art"><div class="l-top"><span class="pill pill-' + pc + '">' + esc(pt) + '</span>' + (m.sync ? '' : '<span class="pill pill-aviso">sin sincronizar</span>') + cli + '</div><b>' + esc(m.desc || 'Sin descripción') + '</b>' + comp + '<span class="l-meta">' + esc(meta.join(' · ')) + '</span></div>' +
     '<div class="c-imp"><span class="monto monto-' + (m.tipo === 'egreso' ? 'egreso' : m.tipo) + '">' + imp + '</span>' + sub + '</div>' +
     '<div class="c-med"><span>' + esc(med) + '</span>' + (tr ? '<div class="l-meta">' + esc(tr) + '</div>' : '') + '</div>' +
     '<div class="c-det">' + det + '</div></li>';
@@ -834,10 +1063,20 @@ function renderDetalle(c){
   } else dv.hidden = true;
   $('#btnSaldar').hidden = !(S.modo === 'pago' && c.saldo > 0);
   if (document.activeElement !== $('#cliObs') && S.obsCliente !== c.id){ $('#cliObs').value = c.obs; S.obsCliente = c.id; }
+  const ap = aplicarCobros(hist), cob = new Map(), porId = new Map(hist.map(x => [x.id, x]));
+  ap.forEach(partes => partes.forEach(p => { if (p.fiado) cob.set(p.fiado.id, round2((cob.get(p.fiado.id) || 0) + p.importe)); }));
   $('#detMovs').innerHTML = !cargado ? '<li class="small muted">Cargando historial…</li>' : filas.length ? filas.map(f => {
-    let html = filaMov(f.m, { sinCliente:true, fechaCompleta:true });
-    if (!f.m.anulado) html = html.replace('</div></li>', '<span class="l-meta">Saldo después: <b class="num ' + (f.run > 0 ? 'debe' : '') + '">' + money(f.run) + '</b></span></div></li>');
-    return html;
+    const m = f.m; let extra = '';
+    if (!m.anulado && m.tipo === 'fiado'){
+      const resta = round2(Math.max(0, pendDe(m, null) - (cob.get(m.id) || 0)));
+      extra += '<span class="l-meta">' + (cob.get(m.id) ? 'Cobrado después ' + money(cob.get(m.id)) + ' · ' : '') + 'Pendiente de esta venta: <b class="num debe">' + money(m.pend != null ? resta : round2(Math.max(0, m.total - recibidoDe(m) - (cob.get(m.id) || 0)))) + '</b></span>';
+    }
+    if (!m.anulado && m.tipo === 'pago' && m.origen !== 'venta'){
+      const ps = ap.get(m.id) || [];
+      extra += '<span class="l-meta">Aplicado a: ' + (ps.length ? ps.map(p => p.fiado ? '«' + esc(p.fiado.desc) + '» del ' + esc(fmtCorta(p.fiado.fecha)) + ' (' + money(p.importe) + ')' : 'saldo sin venta original (' + money(p.importe) + ')').join(' · ') : 'sin venta original') + '</span>';
+    }
+    if (!m.anulado) extra += '<span class="l-meta">Saldo después: <b class="num ' + (f.run > 0 ? 'debe' : '') + '">' + money(f.run) + '</b></span>';
+    return filaMov(m, { sinCliente:true, fechaCompleta:true, extra });
   }).join('') : '<li>' + vacio('Sin movimientos', 'Anotá un fiado o un pago con el formulario de arriba.') + '</li>';
   $('#btnManual').disabled = !(S.canWrite && S.db);
 }
@@ -866,9 +1105,10 @@ function guardarManual(ev){
   const imp = leerImporte($('#mMonto').value);
   if (!imp || imp.neg){ toast('Escribí un monto mayor a cero.', true); return; }
   const resp = '';
+  const ap = S.modo === 'pago' ? aplicacionesCobro(c.id, imp.v) : null;
   const o = S.modo === 'fiado'
     ? { tipo:'fiado', desc:$('#mDetalle').value.trim() || 'Fiado', importe:imp.v, medio:'fiado' }
-    : { tipo:'pago', origen:'deuda', desc:'Pago de cuenta corriente', importe:imp.v, medio:$('#mMedio').value || 'efectivo' };
+    : { tipo:'pago', origen:'deuda', desc:'Pago de cuenta corriente', importe:imp.v, medio:$('#mMedio').value || 'efectivo', ref:ap.ref, aplicaciones:ap.lista };
   Object.assign(o, { clienteId:c.id, clienteNombre:c.nombre, resp });
   escribir([{ id:S.db.nuevoId('movimientos'), data:docMov(o) }], null);
   $('#mDetalle').value = ''; $('#mMonto').value = '';
@@ -903,10 +1143,10 @@ function filasCaja(c, fondo, esperado){
   const egrE = round2(c.egrTotal - (c.egrMedio.efectivo || 0));
   return '<div class="kv">' +
     f('Ventas totales (' + pl(c.nVentas,'venta','ventas') + ')', money(c.ventas), 'tot') +
-    f('Cobradas en efectivo', money(c.porMedio.efectivo), 'sub') + f('Cobradas por transferencia / electrónico', money(elec(c.porMedio)), 'sub') +
+    f('Cobradas en efectivo', money(c.porMedio.efectivo), 'sub') + f('Cobradas por transferencia', money(elec(c.porMedio)), 'sub') +
     f('Fiadas (no suman al efectivo hasta cobrarse)', money(c.fiadas), 'sub') +
     f('Cobros de deudas anteriores (no son ventas)', money(c.cobros), 'tot') +
-    (c.cobros ? f('En efectivo', money(c.cobrosMedio.efectivo), 'sub') + f('Por transferencia / electrónico', money(elec(c.cobrosMedio)), 'sub') : '') +
+    (c.cobros ? f('En efectivo', money(c.cobrosMedio.efectivo), 'sub') + f('Por transferencia', money(elec(c.cobrosMedio)), 'sub') : '') +
     f('Egresos', money(-c.egrTotal), 'tot') + f('En efectivo', money(-(c.egrMedio.efectivo || 0)), 'sub') + f('Electrónicos', money(-egrE), 'sub') +
     f('Gastos operativos', money(-c.egr.gasto), 'sub') + f('Compras de mercadería', money(-c.egr.compra), 'sub') + f('Pagos a proveedores', money(-c.egr.proveedor), 'sub') +
     f('Otros egresos', money(-c.egr.otro), 'sub') + f('Retiros personales', money(-c.egr.retiro), 'sub') +
@@ -950,25 +1190,32 @@ function origenCobro(c){
   if (!ap.length) return 'sin venta original';
   return ap.map(p => {
     if (!p.fiado) return 'saldo sin venta original (' + money(p.importe) + ')';
-    const a = S.asigAll.get(p.fiado.id);
-    const quien = asigValida(p.fiado, a) ? a.partes.map(x => respNombre(x.resp)).join(' y ') : 'sin asignar';
+    const nombres = new Set(); let sin = false;
+    unidadesDe(p.fiado, S.asigAll).forEach(u => { const a = S.asigAll.get(u.id); if (asigValida(u, a)) a.partes.forEach(x => nombres.add(respNombre(x.resp))); else sin = true; });
+    const quien = nombres.size ? [...nombres].join(' y ') + (sin ? ' (parte sin asignar)' : '') : 'sin asignar';
     return '«' + p.fiado.desc + '» del ' + fmtCorta(p.fiado.fecha) + ' (' + quien + ')';
   }).join(' · ');
 }
 function resumenPartes(ps){ return ps.map(p => respNombre(p.resp) + ' ' + money(p.importe)).join(' + '); }
-function asignar(m, partes){
+/* Unidad de distribución por id: un movimiento entero o un artículo de una compra («movimiento~n»). */
+function unidadPorId(id){
+  const base = String(id).split('~')[0], m = S.mapa.get(base);
+  if (!m) return null;
+  return unidadesDe(m, S.asigAll).find(u => u.id === id) || (id === base ? m : null);
+}
+function asignar(m, partes, lote){
   if (!S.db) return;
   const prev = S.asigAll.get(m.id), now = Date.now(), dia = dayKey(m.fecha);
   const entrada = { fecha:now, por:S.nombre || null, porUid:S.uid || null, rect:!!S.D.rect,
     antes: prev && prev.estado === 'asignado' ? resumenPartes(prev.partes) : 'pendiente', despues: partes.length ? resumenPartes(partes) : 'pendiente' };
-  const d = { movId:m.id, dia, estado: partes.length ? 'asignado' : 'pendiente', partes, tipo:m.tipo, total:m.total, desc:m.desc,
-    por:S.nombre || null, porUid:S.uid || null, modificado:now, cierreId:null, historial:S.db.union(entrada) };
+  const d = { movId:m.movId || m.id, dia, estado: partes.length ? 'asignado' : 'pendiente', partes, tipo:m.tipo, total:m.total, desc:m.desc,
+    unidad: m.esUnidad ? m.idx : null, por:S.nombre || null, porUid:S.uid || null, modificado:now, cierreId:null, historial:S.db.union(entrada) };
   if (!prev) d.creado = now;
-  const b = S.db.batch(); b.merge('asignaciones', m.id, d); b.commit();
+  const b = lote || S.db.batch(); b.merge('asignaciones', m.id, d); if (!lote) b.commit();
 }
 function moverA(id, r, mod){
   if (!S.db || !S.canWrite) return;
-  const m = S.mapa.get(id); if (!m || !esDistribuible(m)) return;
+  const m = unidadPorId(id); if (!m || !esDistribuible(m)) return;
   if (bloqueado(dayKey(m.fecha))){ toast('Este día está cerrado. Para cambiarlo, rectificá el cierre.', true); return; }
   const a = S.asigAll.get(id);
   if ((a ? a.modificado : 0) !== mod){ toast('Otra persona cambió esta asignación. Revisá y probá de nuevo.', true); return; }
@@ -976,17 +1223,29 @@ function moverA(id, r, mod){
   if (asigValida(m, a) && a.partes.length === 1 && a.partes[0].resp === r) return;
   asignar(m, [{ resp:r, importe:m.total }]);
 }
+/* Asigna todos los artículos pendientes de una compra a la misma persona, en un solo lote. */
+function asignarCompra(movId, r){
+  if (!S.db || !S.canWrite) return;
+  const m = S.mapa.get(movId); if (!m) return;
+  if (bloqueado(dayKey(m.fecha))){ toast('Este día está cerrado. Para cambiarlo, rectificá el cierre.', true); return; }
+  const b = S.db.batch(); let n = 0;
+  unidadesDe(m, S.asigAll).forEach(u => { if (!asigValida(u, S.asigAll.get(u.id))){ asignar(u, [{ resp:r, importe:u.total }], b); n++; } });
+  if (n) b.commit();
+}
 function cardD(m, bucket, importe, dividido, bloq, desact){
   const a = S.asigAll.get(m.id), mod = a ? a.modificado : 0, sug = sugerido(m), ed = !bloq && S.canWrite && !!S.db;
   const btn = r => '<button type="button" class="btn-mini' + (bucket === 'pend' && r.id === sug ? ' sug' : '') + '" data-act="dasig" data-id="' + esc(m.id) + '" data-r="' + esc(r.id) + '" data-mod="' + mod + '">' + esc(r.nombre) + '</button>';
   const btns = ed ? S.cfg.responsables.filter(r => r.id !== bucket).map(btn).join('') +
     (bucket !== 'pend' ? '<button type="button" class="btn-mini" data-act="dasig" data-id="' + esc(m.id) + '" data-r="pend" data-mod="' + mod + '">Pendiente</button>' : '') +
     '<button type="button" class="btn-mini" data-act="ddiv" data-id="' + esc(m.id) + '">Dividir</button>' : '';
+  const todo = ed && m.esUnidad && bucket === 'pend' && sug ? '<button type="button" class="link" data-act="dtodo" data-id="' + esc(m.movId) + '" data-r="' + esc(sug) + '">Toda la compra a ' + esc(respNombre(sug)) + '</button>' : '';
+  const info = m.esUnidad ? 'Artículo ' + (m.idx + 1) + ' de ' + m.n + ' de una compra' + (m.cat ? ' · ' + catNombre(m.cat) : '') : (m.cat ? catNombre(m.cat) : '');
   return '<li class="d-card" data-mov="' + esc(m.id) + '">' + (ed ? '<span class="d-grip" data-grip="' + esc(m.id) + '" data-mod="' + mod + '" aria-hidden="true">⠿</span>' : '') +
     '<div class="d-t"><b>' + esc(m.desc || 'Sin descripción') + '</b><span class="num monto monto-' + (m.tipo === 'egreso' ? 'egreso' : m.tipo) + '">' + money(m.tipo === 'egreso' ? -importe : importe) + '</span></div>' +
+    (info ? '<span class="l-meta">' + esc(info) + '</span>' : '') +
     (dividido ? '<span class="l-meta">Parte de ' + money(m.total) + ' · dividido</span>' : '') +
     (desact ? '<span class="l-meta debe">El importe cambió desde la asignación: volvé a asignarlo.</span>' : '') +
-    '<div class="d-btns">' + btns + '<button type="button" class="link" data-act="dver" data-id="' + esc(m.id) + '">Ver</button></div></li>';
+    '<div class="d-btns">' + btns + todo + '<button type="button" class="link" data-act="dver" data-id="' + esc(m.id) + '">Ver</button></div></li>';
 }
 function renderDistrib(){
   const el = $('#distrib'), dia = S.C.dia;
@@ -995,32 +1254,34 @@ function renderDistrib(){
   const movs = movsDelDia(dia), D = distribuir(movs, S.asigAll, resIds());
   S.D.last = D;
   const cc = cierreCompleto(dia), bloq = !!cc && !S.D.rect;
-  let h = '<h3>A. Distribución por responsable</h3><p class="small muted" style="margin-top:-4px">A quién corresponde cada movimiento del día. Las ventas suman y los egresos restan. Podés tocar los botones o arrastrar el movimiento (⠿) hasta una columna.</p>';
+  let h = '<h3>A. Distribución por responsable</h3><p class="small muted" style="margin-top:-4px">A quién corresponde cada movimiento del día; en una compra con varios artículos se reparte artículo por artículo. Las ventas suman y los egresos restan. Podés tocar los botones o arrastrar el movimiento (⠿) hasta una persona o hasta «Sin asignar».</p>';
   if (bloq) h += '<div class="d-bloq">Cierre confirmado el ' + esc(fmtFechaHora(cc.creado)) + ' por ' + esc(cc.por || '—') + '. La distribución está bloqueada. Para corregirla hay que rectificar el cierre: queda registrado quién, cuándo y por qué.' +
     '<div class="row" style="margin-top:6px;flex-wrap:nowrap"><input id="dMotivo" class="grow" type="text" placeholder="Motivo de la rectificación" value="' + esc(S.D.motivoTxt) + '"><button class="btn-mini" type="button" data-act="drect">Rectificar</button></div></div>';
   if (S.D.rect) h += '<div class="d-aviso">Rectificación en curso: «' + esc(S.D.motivo) + '». Al cerrar de nuevo se guarda un cierre nuevo que reemplaza al anterior; el original se conserva.</div>';
   if (!movs.some(esDistribuible)){ el.innerHTML = h + vacio('Sin movimientos para distribuir', 'Cuando haya ventas, fiados o egresos en este día van a aparecer acá, pendientes de asignar.'); return; }
   const m4 = n => money(n).replace('$ ','');
   const sel = S.D.sel === 'pend' || S.cfg.responsables.some(r => r.id === S.D.sel) ? S.D.sel : 'pend';
-  h += '<div class="d-cols"><button type="button" class="d-col pend" data-act="dsel" data-v="pend" data-drop="pend" aria-pressed="' + (sel === 'pend') + '"><b>Pend.</b><span class="neto num">' + D.pend.length + '</span><small>sin asignar</small></button>' +
-    S.cfg.responsables.map(r => { const c = D.col[r.id];
+  h += '<button type="button" class="d-pend" data-act="dsel" data-v="pend" data-drop="pend" aria-pressed="' + (sel === 'pend') + '"><b>Sin asignar</b><span class="n">' + D.pend.length + '</span></button>' +
+    '<div class="d-cols">' + S.cfg.responsables.map(r => { const c = D.col[r.id];
       return '<button type="button" class="d-col" data-act="dsel" data-v="' + esc(r.id) + '" data-drop="' + esc(r.id) + '" aria-pressed="' + (sel === r.id) + '"><b>' + esc(r.nombre) + '</b><small>Ing. ' + m4(c.ing) + '</small><small>Egr. ' + m4(c.egr) + '</small><span class="neto num">$' + m4(c.neto) + '</span><small>' + pl(c.n,'mov.','movs.') + '</small></button>'; }).join('') + '</div>';
   const lista = (id, items) => '<ul class="d-lista' + (sel === id ? ' on' : '') + '" data-b="' + esc(id) + '">' + (items.length ? items.join('') : '<li class="small muted">Nada por acá.</li>') + '</ul>';
-  const pendOrd = D.pend.slice().sort((a, b) => a.creado - b.creado);
+  const pendOrd = D.pend.slice().sort((a, b) => a.creado - b.creado || (a.idx || 0) - (b.idx || 0));
   h += '<div class="d-listas">' + lista('pend', pendOrd.map(m => cardD(m, 'pend', m.total, false, bloq, D.desact.includes(m.id)))) +
-    S.cfg.responsables.map(r => lista(r.id, D.col[r.id].items.sort((a, b) => a.m.creado - b.m.creado).map(i => cardD(i.m, r.id, i.importe, i.dividido, bloq, false)))).join('') + '</div>';
+    S.cfg.responsables.map(r => lista(r.id, D.col[r.id].items.sort((a, b) => a.m.creado - b.m.creado || (a.m.idx || 0) - (b.m.idx || 0)).map(i => cardD(i.m, r.id, i.importe, i.dividido, bloq, false)))).join('') + '</div>';
   const cobros = movs.filter(m => !m.anulado && m.tipo === 'pago' && m.origen === 'deuda');
   if (cobros.length) h += '<div class="d-bloq"><b>Cobros de deudas anteriores (no son ventas)</b><br>' + cobros.map(c => '• ' + esc((S.clientes.get(c.clienteId) || {}).nombre || c.clienteNombre || 'Cliente') + ' ' + money(c.total) + ' → ' + esc(origenCobro(c))).join('<br>') + '</div>';
-  const pI = round2(D.pend.filter(m => m.tipo !== 'egreso').reduce((s, m) => s + m.total, 0)), pE = round2(D.pend.filter(m => m.tipo === 'egreso').reduce((s, m) => s + m.total, 0));
-  h += '<h3>Resultado de cada responsable</h3><div class="scroll-x"><table class="tabla mini"><thead><tr><th></th><th>Ingresos</th><th>Egresos</th><th>Neto asignado</th></tr></thead><tbody>' +
-    S.cfg.responsables.map(r => '<tr><td>' + esc(r.nombre) + '</td><td>' + money(D.col[r.id].ing) + '</td><td>' + money(-D.col[r.id].egr) + '</td><td><b>' + money(D.col[r.id].neto) + '</b></td></tr>').join('') +
-    '<tr><td>Sin asignar</td><td>' + money(pI) + '</td><td>' + money(-pE) + '</td><td>' + money(round2(pI - pE)) + '</td></tr></tbody></table></div>' +
-    '<p class="small muted">Neto asignado = ingresos atribuidos − egresos atribuidos. No es la ganancia comercial real: todavía no se registran los costos de la mercadería.</p>';
+  const pI = round2(D.pend.filter(m => m.tipo !== 'egreso').reduce((x, m) => x + m.total, 0)), pE = round2(D.pend.filter(m => m.tipo === 'egreso').reduce((x, m) => x + m.total, 0));
+  const tarjeta = (nombre, ing, egr, neto, n) => '<div class="res-card"><h4><span>' + esc(nombre) + '</span><span class="muted small">' + pl(n,'mov.','movs.') + '</span></h4><div class="tres">' +
+    '<div><small>Ingresos</small><b class="monto-venta">' + money(ing) + '</b></div><div><small>Egresos</small><b class="egr">' + money(-egr) + '</b></div><div><small>Neto</small><b class="' + (neto < 0 ? 'egr' : 'monto-venta') + '">' + money(neto) + '</b></div></div></div>';
+  h += '<h3>Resultado de cada responsable</h3><div class="res-cards">' +
+    S.cfg.responsables.map(r => tarjeta(r.nombre, D.col[r.id].ing, D.col[r.id].egr, D.col[r.id].neto, D.col[r.id].n)).join('') +
+    tarjeta('Sin asignar', pI, pE, round2(pI - pE), D.pend.length) + '</div>' +
+    '<p class="small muted">Neto asignado = ingresos atribuidos − egresos atribuidos. No es la ganancia comercial real: todavía no se registran los costos de la mercadería. Repartir no duplica nada: los ingresos de las personas más lo sin asignar suman las ventas del día.</p>';
   el.innerHTML = h;
 }
 // dividir un movimiento entre responsables
 function abrirSplit(id){
-  const m = S.mapa.get(id); if (!m) return;
+  const m = unidadPorId(id); if (!m) return;
   if (bloqueado(dayKey(m.fecha))){ toast('Este día está cerrado. Para cambiarlo, rectificá el cierre.', true); return; }
   const a = S.asigAll.get(id), partes = asigValida(m, a) ? a.partes : [];
   S.D.split = { id, mod:a ? a.modificado : 0 };
@@ -1036,13 +1297,13 @@ function leerSplit(){
   return { partes, suma:round2(suma) };
 }
 function sumaSplit(){
-  const m = S.D.split && S.mapa.get(S.D.split.id); if (!m) return;
+  const m = S.D.split && unidadPorId(S.D.split.id); if (!m) return;
   const s = leerSplit(), dif = round2(m.total - s.suma);
   $('#sSuma').textContent = 'Suma ' + money(s.suma) + ' de ' + money(m.total) + (dif === 0 ? ': coincide.' : dif > 0 ? ': faltan ' + money(dif) + '.' : ': sobran ' + money(-dif) + '.');
   $('#sSuma').className = 'small ' + (dif === 0 ? 'favor' : 'debe'); $('#sOk').disabled = dif !== 0 || !s.partes.length;
 }
 function splitIguales(){
-  const m = S.mapa.get(S.D.split.id), cbs = $$('#sFilas [data-sc]').filter(c => c.checked);
+  const m = unidadPorId(S.D.split.id), cbs = $$('#sFilas [data-sc]').filter(c => c.checked);
   if (!cbs.length){ $('#sError').textContent = 'Marcá al menos una persona.'; $('#sError').hidden = false; return; }
   $('#sError').hidden = true;
   const base = Math.floor(m.total / cbs.length * 100) / 100; let resto = m.total;
@@ -1051,7 +1312,7 @@ function splitIguales(){
 }
 function guardarSplit(ev){
   ev.preventDefault();
-  const sp = S.D.split, m = sp && S.mapa.get(sp.id); if (!m) return;
+  const sp = S.D.split, m = sp && unidadPorId(sp.id); if (!m) return;
   const a = S.asigAll.get(m.id), err = $('#sError');
   if ((a ? a.modificado : 0) !== sp.mod){ err.textContent = 'Otra persona cambió esta asignación mientras la editabas. Cerrá y volvé a abrirla.'; err.hidden = false; return; }
   const s = leerSplit();
@@ -1106,10 +1367,10 @@ function renderCaja(){
     const dist = x.distribucion && x.distribucion.resp ? '<h3 style="margin:8px 0 4px">Distribución</h3><div class="kv">' + Object.keys(x.distribucion.resp).map(k => { const r = x.distribucion.resp[k];
       return '<div><span>' + esc(r.nombre || respNombre(k)) + ' <span class="muted small">(' + pl(r.n,'mov.','movs.') + ')</span></span><span class="num">neto ' + money(r.neto) + '</span></div>'; }).join('') + '</div>' : '';
     return '<details class="card" data-cid="' + esc(x.id) + '"' + (abierto ? ' open' : '') + '><summary>' + esc(etiquetaDia(keyToMs(x.dia))) + ' · ' + esc(fmtHora(x.creado)) + ' ' + estado +
-      ' <span class="num ' + (dif < 0 ? 'debe' : dif > 0 ? 'favor' : '') + '">dif. ' + money(dif) + '</span></summary>' +
+      ' <span class="num ' + (dif < 0 ? 'egr' : dif > 0 ? 'favor' : '') + '">dif. ' + money(dif) + '</span></summary>' +
       (x.rectifica ? '<p class="small muted">Rectifica un cierre anterior. Motivo: ' + esc(x.motivo) + '</p>' : '') +
       filasCaja(x.calc, x.fondoInicial, x.esperado) +
-      '<div class="kv" style="margin-top:6px"><div><span>Efectivo contado</span><span class="num">' + money(x.contado) + '</span></div><div class="tot"><span>Diferencia</span><span class="num ' + (dif < 0 ? 'debe' : dif > 0 ? 'favor' : '') + '">' + money(dif) + '</span></div></div>' + dist +
+      '<div class="kv" style="margin-top:6px"><div><span>Efectivo contado</span><span class="num">' + money(x.contado) + '</span></div><div class="tot"><span>Diferencia</span><span class="num ' + (dif < 0 ? 'egr' : dif > 0 ? 'favor' : '') + '">' + money(dif) + '</span></div></div>' + dist +
       '<p class="small muted" style="margin-top:6px">Cerró ' + esc(x.por || '') + ' el ' + esc(fmtFechaHora(x.creado)) + (x.nota ? '. Nota: ' + esc(x.nota) : '') + '</p></details>';
   }).join('') : vacio('Todavía no hay cierres', 'Al final del día asigná los movimientos, contá el efectivo, escribilo arriba y tocá «Cerrar caja».');
 }
@@ -1117,9 +1378,9 @@ function actualizarDif(esperado){
   const ct = $('#cContado').value.trim(), el = $('#cajaDif');
   if (!ct){ el.innerHTML = '<small>Diferencia</small><b class="muted">Escribí el efectivo contado</b>'; return; }
   const v = parseMonto(ct);
-  if (!isFinite(v)){ el.innerHTML = '<small>Diferencia</small><b class="debe">Importe no válido</b>'; return; }
+  if (!isFinite(v)){ el.innerHTML = '<small>Diferencia</small><b class="egr">Importe no válido</b>'; return; }
   const dif = round2(v - esperado);
-  el.innerHTML = '<small>Diferencia entre contado y esperado</small><b class="' + (dif < 0 ? 'debe' : dif > 0 ? 'favor' : '') + '">' + (dif > 0 ? '+' : '') + money(dif) + '</b>' +
+  el.innerHTML = '<small>Diferencia entre contado y esperado</small><b class="' + (dif < 0 ? 'egr' : dif > 0 ? 'favor' : '') + '">' + (dif > 0 ? '+' : '') + money(dif) + '</b>' +
     '<small>' + (dif === 0 ? 'La caja cierra justa.' : dif < 0 ? 'Falta plata en la caja.' : 'Sobra plata en la caja.') + '</small>';
 }
 function cerrarCaja(definitivo){
@@ -1135,7 +1396,7 @@ function cerrarCaja(definitivo){
   if (definitivo && D.pend.length){ falla('Faltan ' + pl(D.pend.length,'movimiento','movimientos') + ' por asignar. Asignalos o usá «Guardar cierre incompleto».'); return; }
   err.hidden = true;
   const esperado = efectivoEsperado(calc, fo), id = S.db.nuevoId('cierres');
-  const asignados = todos.filter(m => esDistribuible(m) && !D.pend.includes(m)).map(m => ({ movId:m.id, desc:m.desc, tipo:m.tipo, total:m.total, partes:S.asigAll.get(m.id).partes }));
+  const asignados = [...D.units.values()].filter(u => !D.pend.includes(u)).map(u => ({ movId:u.movId || u.id, unitId:u.id, desc:u.desc, tipo:u.tipo, total:u.total, partes:S.asigAll.get(u.id).partes }));
   const resp = {}; Object.keys(D.col).forEach(k => { const c = D.col[k]; resp[k] = { nombre:respNombre(k), ing:c.ing, egr:c.egr, neto:c.neto, n:c.n }; });
   const doc = { dia, creado:Date.now(), por:S.nombre || null, porUid:S.uid || null, fondoInicial:round2(fo), contado:round2(ct), esperado, diferencia:round2(ct - esperado),
     nota:$('#cNota').value.trim(), nMovs:movs.length, calc, estado:definitivo ? 'completo' : 'incompleto', pendientes:D.pend.length,
@@ -1144,18 +1405,18 @@ function cerrarCaja(definitivo){
   if (S.D.rect && cc){ doc.rectifica = cc.id; doc.motivo = S.D.motivo; }
   const b = S.db.batch(); b.set('cierres', id, doc); b.commit();
   if (definitivo) for (let i = 0; i < asignados.length; i += 400){
-    const b2 = S.db.batch(); asignados.slice(i, i + 400).forEach(a => b2.merge('asignaciones', a.movId, { cierreId:id })); b2.commit();
+    const b2 = S.db.batch(); asignados.slice(i, i + 400).forEach(a => b2.merge('asignaciones', a.unitId, { cierreId:id })); b2.commit();
   }
   S.C.abierto = id; S.D.rect = false; S.D.motivoTxt = ''; $('#cContado').value = ''; $('#cNota').value = '';
   toast(definitivo ? 'Caja cerrada. Diferencia: ' + money(round2(ct - esperado)) : 'Cierre incompleto guardado.');
   programar();
 }
 // ---------- preferencias, repetir y artículos ----------
-const prefMedio = () => (S.prefs.recordar !== false && S.prefs.medio && S.prefs.medio !== 'fiado' && MEDIO_KEYS.includes(S.prefs.medio)) ? (['debito','credito'].includes(S.prefs.medio) ? 'transferencia' : S.prefs.medio) : 'efectivo';
+const prefMedio = () => (S.prefs.recordar !== false && S.prefs.medio && S.prefs.medio !== 'fiado' && S.prefs.medio !== 'combinado' && MEDIO_KEYS.includes(S.prefs.medio)) ? (['debito','credito'].includes(S.prefs.medio) ? 'transferencia' : S.prefs.medio) : 'efectivo';
 function guardarPrefs(medio, cat){
   if (S.prefs.recordar === false) return;
   const p = Object.assign({}, S.prefs); let cambio = false;
-  if (medio && medio !== 'fiado' && p.medio !== medio){ p.medio = medio; cambio = true; }
+  if (medio && medio !== 'fiado' && medio !== 'combinado' && p.medio !== medio){ p.medio = medio; cambio = true; }
   if (cat !== null && cat !== undefined && p.cat !== cat){ p.cat = cat; cambio = true; }
   if (!cambio) return;
   S.prefs = p; LS.set('almacen.prefs', JSON.stringify(p));
@@ -1171,18 +1432,24 @@ function repetirUltima(){
   const mias = S.lista.filter(m => !m.anulado && (m.tipo === 'venta' || m.tipo === 'fiado' || m.tipo === 'egreso') && ((S.uid && m.porUid === S.uid) || (!m.porUid && m.por === S.nombre))).sort((a, b) => b.creado - a.creado);
   const m = mias[0];
   if (!m){ toast('Todavía no hay una operación tuya para repetir.', true); return; }
+  const it = m.items.length ? m.items[m.items.length - 1] : { d:m.desc, cat:m.cat };    // en una compra se repite el último artículo
   S.F.tipo = m.tipo === 'egreso' ? 'egreso' : 'venta';
-  S.F.medio = m.tipo === 'fiado' ? 'fiado' : (['debito','credito'].includes(m.medio) ? 'transferencia' : m.medio);
+  S.F.medio = (m.tipo === 'fiado' || m.medio === 'combinado') ? prefMedio() : (['debito','credito'].includes(m.medio) ? 'transferencia' : m.medio);
   if (m.tipo === 'egreso') $('#oSub').value = m.sub || 'gasto';
-  $('#oArt').value = m.desc;
-  ['#oImp','#oDet','#oTitular','#oRec','#oCliente'].forEach(s => { $(s).value = ''; });
-  $('#oCat').value = [...$('#oCat').options].some(o => o.value === m.cat) ? m.cat : '';
+  $('#oArt').value = it.d || m.desc;
+  ['#oImp','#oDet','#oTitular','#oRec','#oCliente'].forEach(x => { $(x).value = ''; });
+  const cat = it.cat || m.cat;
+  $('#oCat').value = [...$('#oCat').options].some(o => o.value === cat) ? cat : '';
   S.F.sinMotivo = false; mostrarError(''); aplicarForm(); $('#oImp').focus();
   toast('Repetida. Escribí el importe.');
 }
 function actualizarArticulos(){
   const v = new Map();
-  for (const m of S.lista){ if (v.size >= 300) break; if (!m.desc || m.tipo === 'pago') continue; const k = norm(m.desc); if (!v.has(k)) v.set(k, { d:m.desc, cat:m.cat }); }
+  for (const m of S.lista){
+    if (v.size >= 300) break; if (m.tipo === 'pago') continue;
+    const its = m.items.length ? m.items : [{ d:m.desc, cat:m.cat }];
+    for (const i of its){ if (!i.d) continue; const k = norm(i.d); if (!v.has(k)) v.set(k, { d:i.d, cat:i.cat || m.cat }); }
+  }
   try { JSON.parse(LS.get('almacen.arts') || '[]').forEach(a => { const k = norm(a[0]); if (a[0] && !v.has(k) && v.size < 300) v.set(k, { d:a[0], cat:a[1] || '' }); }); } catch (_) {}
   S.arts = v;
   const html = [...v.values()].map(a => '<option value="' + esc(a.d) + '"></option>').join('');
@@ -1203,12 +1470,16 @@ function pasaFiltro(m, f){
   if (f.tipo === 'cc' && !(m.tipo === 'fiado' || m.tipo === 'pago')) return false;
   if (f.tipo === 'fiado' && m.tipo !== 'fiado') return false;
   if (f.tipo === 'pago' && m.tipo !== 'pago') return false;
-  if (f.medio === 'transferencia'){ if (!['transferencia','debito','credito'].includes(m.medio)) return false; } else if (f.medio && m.medio !== f.medio) return false;
+  if (f.medio){
+    const ms = (m.tipo === 'venta' || m.tipo === 'fiado') && m.pagos.length ? m.pagos.map(p => p.medio) : [m.medio];
+    if (m.tipo === 'fiado' && !ms.includes('fiado')) ms.push('fiado');
+    if (f.medio === 'transferencia'){ if (!ms.some(x => ['transferencia','debito','credito'].includes(x))) return false; } else if (!ms.includes(f.medio)) return false;
+  }
   if (f.resp && !partesDe(m).some(p => p.resp === f.resp)) return false;
   if (f.cat && !partesDe(m).some(p => p.cat === f.cat)) return false;
   if (f.q){
     const cli = m.clienteId && S.clientes.get(m.clienteId) ? S.clientes.get(m.clienteId).nombre : m.clienteNombre;
-    if (!norm([m.desc, m.detalles, cli, m.titular, m.alias, m.autorChat, m.por].join(' ')).includes(f.q)) return false;
+    if (!norm([m.desc, m.detalles, cli, m.titular, m.alias, m.autorChat, m.por, m.items.map(i => i.d).join(' ')].join(' ')).includes(f.q)) return false;
   }
   return true;
 }
@@ -1230,7 +1501,8 @@ function renderHistorial(){
   const a = f.desde ? keyToMs(f.desde) : 0, b = f.hasta ? keyToMs(f.hasta) + DIA_MS : Infinity;
   const lista = S.lista.filter(m => m.fecha >= a && m.fecha < b && pasaFiltro(m, f));
   const activos = [f.desde, f.hasta, f.medio, f.resp, f.cat, f.q].filter(Boolean).length + (f.tipo !== 'todo' ? 1 : 0);
-  const ing = lista.filter(m => m.importe > 0 && m.tipo !== 'fiado').reduce((s,m) => s + m.total, 0), egr = lista.filter(m => m.tipo === 'egreso').reduce((s,m) => s + m.total, 0);
+  const cobradoDe = m => m.tipo === 'fiado' ? recibidoDe(m) : m.tipo === 'egreso' ? 0 : m.total;
+  const ing = lista.reduce((x, m) => x + cobradoDe(m), 0), egr = lista.filter(m => m.tipo === 'egreso').reduce((s,m) => s + m.total, 0);
   $('#hInfo').textContent = (S.H.cargando ? 'Cargando período… ' : '') + pl(lista.length,'operación','operaciones') + (activos ? ' con filtros' : '') +
     (lista.length ? ' · cobrado ' + money(ing) + ' · egresos ' + money(-egr) : '') + (f.desde ? '' : ' · se muestran los últimos 90 días; elegí una fecha “Desde” para ver más atrás.');
   if (!lista.length){
@@ -1262,7 +1534,7 @@ function renderResumen(){
   if (desde < S.ventana) cargarRango(desde, S.ventana);
   const en = S.lista.filter(m => m.fecha >= desde && !m.anulado);
   const r = resumir(en), c = r.caja;
-  const cobrado = round2(c.porMedio.efectivo + c.porMedio.transferencia + c.porMedio.debito + c.porMedio.credito);
+  const cobrado = round2(c.porMedio.efectivo + c.porMedio.transferencia + c.porMedio.debito + c.porMedio.credito);   // fiado nunca cuenta como cobrado
   const resultado = round2(c.ventas - c.egrOperativos);
   let h = '<div class="grid2">' +
     '<div class="kpi kpi-main"><small>Ventas del período</small><b>' + money(c.ventas) + '</b><small>cobrado ' + money(cobrado) + ' · fiado ' + money(c.fiadas) + ' · ' + pl(c.nVentas,'venta','ventas') + '</small></div>' +
@@ -1273,22 +1545,25 @@ function renderResumen(){
     '<div class="kpi kpi-main"><small>Ventas menos gastos del negocio (sin retiros personales)</small><b class="' + (resultado < 0 ? 'debe' : 'favor') + '">' + money(resultado) + '</b></div></div>';
   const elecR = o => round2(o.transferencia + o.debito + o.credito);
   h += '<div class="card"><h3 style="margin-bottom:6px">Entradas por medio de pago</h3><div class="kv"><div><span>Efectivo</span><span class="num">' + money(round2(c.porMedio.efectivo + c.cobrosMedio.efectivo)) +
-    '</span></div><div><span>Transferencia / electrónico</span><span class="num">' + money(round2(elecR(c.porMedio) + elecR(c.cobrosMedio))) + '</span></div></div></div>';
+    '</span></div><div><span>Transferencia</span><span class="num">' + money(round2(elecR(c.porMedio) + elecR(c.cobrosMedio))) + '</span></div></div></div>';
   const filasR = (obj, nombre) => Object.keys(obj).sort((a,b) => obj[b].ventas - obj[a].ventas).map(k =>
     '<tr><td>' + esc(k === '-' ? 'Sin asignar' : nombre(k)) + '</td><td>' + money(obj[k].ventas) + '</td><td>' + money(obj[k].fiado) + '</td><td>' + money(obj[k].cobros) + '</td><td>' + money(-obj[k].egr) + '</td></tr>').join('');
   const cab = '<thead><tr><th></th><th>Ventas</th><th>Fiado</th><th>Cobros</th><th>Egresos</th></tr></thead>';
   const Dr = distribuir(en, S.asigAll, resIds());
   const pI = round2(Dr.pend.filter(m => m.tipo !== 'egreso').reduce((s, m) => s + m.total, 0)), pE = round2(Dr.pend.filter(m => m.tipo === 'egreso').reduce((s, m) => s + m.total, 0));
-  h += '<div class="card"><h3 style="margin-bottom:6px">Resultado por responsable</h3><div class="scroll-x"><table class="tabla"><thead><tr><th></th><th>Ingresos</th><th>Egresos</th><th>Neto asignado</th><th>Mov.</th></tr></thead><tbody>' +
-    resIds().map(id => '<tr><td>' + esc(respNombre(id)) + '</td><td>' + money(Dr.col[id].ing) + '</td><td>' + money(-Dr.col[id].egr) + '</td><td><b>' + money(Dr.col[id].neto) + '</b></td><td>' + Dr.col[id].n + '</td></tr>').join('') +
-    '<tr><td>Sin asignar</td><td>' + money(pI) + '</td><td>' + money(-pE) + '</td><td>' + money(round2(pI - pE)) + '</td><td>' + Dr.pend.length + '</td></tr></tbody></table></div>' +
+  const tarjR = (nombre, ing, egr, neto, n) => '<div class="res-card"><h4><span>' + esc(nombre) + '</span><span class="muted small">' + pl(n,'mov.','movs.') + '</span></h4><div class="tres">' +
+    '<div><small>Ingresos</small><b class="monto-venta">' + money(ing) + '</b></div><div><small>Egresos</small><b class="egr">' + money(-egr) + '</b></div><div><small>Neto</small><b class="' + (neto < 0 ? 'egr' : 'monto-venta') + '">' + money(neto) + '</b></div></div></div>';
+  h += '<div class="card"><h3 style="margin-bottom:6px">Resultado por responsable</h3><div class="res-cards">' +
+    resIds().map(id => tarjR(respNombre(id), Dr.col[id].ing, Dr.col[id].egr, Dr.col[id].neto, Dr.col[id].n)).join('') +
+    tarjR('Sin asignar', pI, pE, round2(pI - pE), Dr.pend.length) + '</div>' +
     '<p class="small muted" style="margin-top:6px">Neto asignado = ingresos atribuidos − egresos atribuidos (los retiros personales cuentan como egresos). No es la ganancia comercial real: todavía no se registran los costos de la mercadería. Se completa al distribuir cada día en Caja.</p></div>';
   h += '<div class="card"><h3 style="margin-bottom:6px">Por categoría</h3><div class="scroll-x"><table class="tabla">' + cab + '<tbody>' + (filasR(r.cat, catNombre) || '<tr><td colspan="5" class="muted">Sin movimientos.</td></tr>') + '</tbody></table></div></div>';
   const dias = [];
   for (let i = 6; i >= 0; i--){
     const d0 = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate() - i), a = d0.getTime(), b = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + 1).getTime();
     const dd = S.lista.filter(m => !m.anulado && m.fecha >= a && m.fecha < b);
-    dias.push({ d0, v:dd.filter(m => m.tipo === 'venta').reduce((x,m) => x + m.total, 0), f:dd.filter(m => m.tipo === 'fiado').reduce((x,m) => x + m.total, 0) });
+    const fi = dd.filter(m => m.tipo === 'fiado').reduce((x, m) => x + pendDe(m, S.recPorRef), 0);
+    dias.push({ d0, v:dd.filter(m => m.tipo === 'venta' || m.tipo === 'fiado').reduce((x, m) => x + m.total, 0) - fi, f:fi });
   }
   const max = Math.max(1, ...dias.map(x => x.v + x.f));
   h += '<div class="card stack"><h3>Vendido por día</h3><div class="bars">' + dias.map(x => {
@@ -1298,55 +1573,95 @@ function renderResumen(){
   const deben = [...S.clientes.values()].filter(x => !x.fusionadoEn && x.saldo > 0).sort((a,b) => b.saldo - a.saldo).slice(0,5);
   h += '<div class="card"><h3 style="margin-bottom:6px">Quién debe</h3>' + (deben.length ? '<ul class="top-lista">' + deben.map(x => '<li><button class="link" type="button" data-act="cliente" data-id="' + esc(x.id) + '">' + esc(x.nombre) + '</button><span class="num debe"><b>' + money(x.saldo) + '</b></span></li>').join('') + '</ul>' : '<p class="muted small">Nadie debe nada.</p>') + '</div>';
   const prod = new Map();
-  for (const m of en){ if (m.tipo !== 'venta' && m.tipo !== 'fiado') continue; const k = norm(m.desc); if (!k) continue; const p = prod.get(k) || { n:m.desc, veces:0, total:0 }; p.veces++; p.total += m.total; prod.set(k, p); }
+  for (const m of en){
+    if (m.tipo !== 'venta' && m.tipo !== 'fiado') continue;
+    for (const i of (m.items.length ? m.items : [{ d:m.desc, m:m.total }])){ const k = norm(i.d); if (!k) continue; const p = prod.get(k) || { n:i.d, veces:0, total:0 }; p.veces++; p.total += i.m; prod.set(k, p); }
+  }
   const top = [...prod.values()].sort((a,b) => b.veces - a.veces || b.total - a.total).slice(0,8);
   h += '<div class="card"><h3 style="margin-bottom:6px">Lo que más sale</h3>' + (top.length ? '<ul class="top-lista">' + top.map(p => '<li><span>' + esc(p.n) + ' <span class="muted small">× ' + p.veces + '</span></span><span class="num">' + money(p.total) + '</span></li>').join('') + '</ul>' : '<p class="muted small">Todavía no hay ventas en este período.</p>') + '</div>';
   $('#resItems').innerHTML = h;
 }
 
 // ---------- editar / rectificar ----------
+const catOpts = (sel) => { const l = catActivas().map(c => [c.id, c.nombre]); if (sel && !l.some(c => c[0] === sel)) l.push([sel, catNombre(sel) + ' (eliminada)']); return opts(l, sel, 'Sin categoría'); };
 function abrirEditar(id){
   const m = S.mapa.get(id) || S.cliMovs.find(x => x.id === id); if (!m) return;
-  S.edit = { id, modificado:m.modificado, m };
+  const vend = m.tipo === 'venta' || m.tipo === 'fiado';
+  const multi = vend && m.items.length > 1;
+  const comb = vend && (m.pagos.length > 1 || (m.tipo === 'fiado' && m.pend != null && m.pend < m.total - 0.004));
+  S.edit = { id, modificado:m.modificado, m, multi, comb };
   const eg = m.tipo === 'egreso';
   $('#eInfo').textContent = tipoPill(m)[1] + ' del ' + fmtFechaHora(m.fecha) + ' · registrado por ' + (m.autorChat || m.por || 'desconocido') + '.';
-  $('#eDesc').value = m.desc; $('#eImp').value = String(m.total).replace('.',',');
+  $('#eDesc').value = m.desc; $('#eDesc').disabled = multi;
+  $('#eImp').value = String(m.total).replace('.',','); $('#eImp').disabled = multi || comb;
   $('#ePref').textContent = eg ? '− $' : '$'; $('#ePref').className = eg ? 'neg' : '';
-  $('#eMedio').innerHTML = m.tipo === 'fiado' ? '<option value="fiado">Fiado</option>' : opts(['debito','credito'].includes(m.medio) ? [...MEDIOS_COBRO, [m.medio, MEDIO_TXT[m.medio] + ' (histórico)']] : MEDIOS_COBRO, m.medio);
-  $('#eMedio').disabled = m.tipo === 'fiado';
+  if (comb) $('#eMedio').innerHTML = '<option value="' + esc(m.medio) + '">' + esc(medioTexto(m)) + '</option>';
+  else $('#eMedio').innerHTML = m.tipo === 'fiado' ? '<option value="fiado">Fiado</option>' : opts(['debito','credito'].includes(m.medio) ? [...MEDIOS_COBRO, [m.medio, MEDIO_TXT[m.medio] + ' (histórico)']] : MEDIOS_COBRO, m.medio);
+  $('#eMedio').disabled = m.tipo === 'fiado' || comb;
   $('#eDet').value = m.detalles;
   $('#eBloqueEgreso').hidden = !eg;
   $('#eSub').innerHTML = opts(EGRESOS, m.sub || 'otro');
   $('#eRetiro').innerHTML = opts(S.cfg.responsables.map(r => [r.id, r.nombre]), m.retiroPor, 'Sin especificar');
-  $('#eTitular').value = m.titular;
-  $('#eCuenta').innerHTML = opts(S.cfg.cuentas.map(c => [c.id, c.nombre]), m.cuentaId, 'Sin especificar');
+  $('#eTitular').value = m.titular || (m.pagos.find(p => p.medio === 'transferencia') || {}).titular || '';
+  $('#eCuenta').innerHTML = opts(S.cfg.cuentas.map(c => [c.id, c.nombre]), m.cuentaId || (m.pagos.find(p => p.medio === 'transferencia') || {}).cuentaId || '', 'Sin especificar');
   $('#eResp').innerHTML = opts(S.cfg.responsables.map(r => [r.id, r.nombre]), m.resp, 'Sin asignar');
-  const lista = catsDe(m.resp);
-  $('#eCat').innerHTML = opts(lista.some(c => c[0] === m.cat) || !m.cat ? lista : [...lista, [m.cat, catNombre(m.cat)]], m.cat, 'Sin categoría');
+  $('#wECat').hidden = multi || !vend;
+  $('#eCat').innerHTML = catOpts(m.cat);
+  $('#eItems').hidden = !multi;
+  if (multi) $('#eItems').innerHTML = '<span class="lbl">Artículos de la compra</span>' + m.items.map((i, k) =>
+    '<div class="card stack" data-ei="' + k + '" style="padding:10px;background:var(--bg)"><input data-ed type="text" value="' + esc(i.d) + '" aria-label="Descripción del artículo ' + (k + 1) + '">' +
+    '<div class="grid2"><input data-em type="text" inputmode="decimal" value="' + esc(String(i.m).replace('.', ',')) + '" aria-label="Importe del artículo ' + (k + 1) + '"' + (comb ? '' : '') + '><select data-ec aria-label="Categoría del artículo ' + (k + 1) + '">' + catOpts(i.cat) + '</select></div></div>').join('') +
+    (comb ? '<p class="small muted">El pago es combinado: los importes pueden cambiar de artículo pero el total tiene que seguir igual.</p>' : '');
   editTransf(); $('#eError').hidden = true;
   const hs = m.historial.slice().reverse();
-  const campos = { desc:'Artículo', importe:'Importe', medio:'Medio', detalles:'Detalles', resp:'Responsable', cat:'Categoría', titular:'Titular', alias:'Alias', cuentaId:'Cuenta', sub:'Tipo de egreso', retiroPor:'Retiró', cliente:'Cliente' };
+  const campos = { desc:'Artículo', importe:'Importe', medio:'Medio', detalles:'Detalles', resp:'Responsable', cat:'Categoría', titular:'Titular', alias:'Alias', cuentaId:'Cuenta', sub:'Tipo de egreso', retiroPor:'Retiró', cliente:'Cliente', items:'Artículos' };
   $('#eHist').innerHTML = hs.length ? hs.map(x => {
     const cambios = x.antes ? Object.keys(x.antes).map(k => esc(campos[k] || k) + ': ' + esc(String(x.antes[k] === '' ? '(vacío)' : x.antes[k])) + ' → ' + esc(String(x.despues && x.despues[k] !== undefined && x.despues[k] !== '' ? x.despues[k] : '(vacío)'))).join('<br>') : esc(x.nota || '');
     return '<div class="hist-cambio"><b>' + esc(fmtFechaHora(x.fecha)) + '</b> · ' + esc(x.por || '') + '<br>' + cambios + '</div>';
   }).join('') : '<p class="small muted">Este movimiento no fue modificado.</p>';
   $('#modalEdit').hidden = false;
 }
-function editTransf(){ $('#eBloqueTransf').hidden = $('#eMedio').value !== 'transferencia'; }
+function editTransf(){
+  const E = S.edit, conT = $('#eMedio').value === 'transferencia' || (E && E.comb && E.m.pagos.some(p => p.medio === 'transferencia'));
+  $('#eBloqueTransf').hidden = !conT;
+}
+function sumaItemsEdicion(){
+  let t = 0, ok = true;
+  $$('#eItems [data-ei]').forEach(r => { const v = leerImporte(r.querySelector('[data-em]').value); if (v && !v.neg) t += v.v; else ok = false; });
+  if (ok) $('#eImp').value = String(round2(t)).replace('.', ',');
+}
 function guardarEdicion(ev){
   ev.preventDefault();
   const E = S.edit; if (!E) return;
   const m = S.mapa.get(E.id) || S.cliMovs.find(x => x.id === E.id) || E.m;
-  const err = $('#eError');
-  if (m.modificado !== E.modificado){ err.textContent = 'Otra persona modificó este movimiento mientras lo editabas. Cerrá y volvé a abrirlo.'; err.hidden = false; return; }
-  const imp = leerImporte($('#eImp').value);
-  if (!imp){ err.textContent = 'Escribí un importe mayor a cero.'; err.hidden = false; return; }
-  if (imp.neg){ err.textContent = 'Escribí el importe sin signo.'; err.hidden = false; return; }
-  const desc = $('#eDesc').value.trim();
-  if (m.tipo !== 'pago' && !desc){ err.textContent = 'La descripción no puede quedar vacía.'; err.hidden = false; return; }
-  const c = { desc:desc || m.desc, importe:m.tipo === 'egreso' ? -imp.v : imp.v, medio:m.tipo === 'fiado' ? 'fiado' : $('#eMedio').value, detalles:$('#eDet').value.trim(),
-    resp:$('#eResp').value, cat:$('#eCat').value };
-  if (c.medio === 'transferencia') Object.assign(c, { titular:$('#eTitular').value.trim(), cuentaId:$('#eCuenta').value });
+  const err = $('#eError'), falla = t => { err.textContent = t; err.hidden = false; };
+  if (m.modificado !== E.modificado){ falla('Otra persona modificó este movimiento mientras lo editabas. Cerrá y volvé a abrirlo.'); return; }
+  const c = { detalles:$('#eDet').value.trim() };
+  if (E.multi){
+    const items = []; let total = 0;
+    for (const r of $$('#eItems [data-ei]')){
+      const k = +r.dataset.ei, orig = m.items[k], d = r.querySelector('[data-ed]').value.trim().replace(/\s+/g,' '), v = leerImporte(r.querySelector('[data-em]').value), cat = r.querySelector('[data-ec]').value;
+      if (!d){ falla('Ningún artículo puede quedar sin descripción.'); return; }
+      if (!v || v.neg){ falla('El importe de «' + d + '» tiene que ser mayor a cero.'); return; }
+      items.push({ d, m:v.v, cat, resp: cat === (orig.cat || '') ? orig.resp : catResp(cat) }); total += v.v;
+    }
+    total = round2(total);
+    if (E.comb && Math.abs(total - m.total) > 0.004){ falla('El pago es combinado: el total tiene que seguir siendo ' + money(m.total) + '. Si cambió la compra, anulá la operación y registrala de nuevo.'); return; }
+    c.items = items; c.importe = total; c.desc = items.map(i => i.d).join(' · '); c.medio = m.medio;
+  } else {
+    const imp = leerImporte($('#eImp').value);
+    if (!imp){ falla('Escribí un importe mayor a cero.'); return; }
+    if (imp.neg){ falla('Escribí el importe sin signo.'); return; }
+    const desc = $('#eDesc').value.trim();
+    if (m.tipo !== 'pago' && !desc){ falla('La descripción no puede quedar vacía.'); return; }
+    const vend = m.tipo === 'venta' || m.tipo === 'fiado';
+    c.desc = desc || m.desc; c.importe = m.tipo === 'egreso' ? -imp.v : imp.v;
+    c.medio = (m.tipo === 'fiado' || E.comb) ? m.medio : $('#eMedio').value;
+    if (E.comb) c.importe = m.importe;
+    const cat = vend ? $('#eCat').value : (m.cat || '');
+    c.cat = cat; c.resp = cat === (m.cat || '') ? (m.resp || '') : catResp(cat);
+  }
+  if (c.medio === 'transferencia' || (E.comb && m.pagos.some(p => p.medio === 'transferencia'))) Object.assign(c, { titular:$('#eTitular').value.trim(), cuentaId:$('#eCuenta').value });
   if (m.tipo === 'egreso'){ c.sub = $('#eSub').value; c.retiroPor = $('#eRetiro').value; }
   err.hidden = true;
   if (rectificar(m, c)) toast('Cambios guardados.'); else toast('No hubo cambios.');
@@ -1354,8 +1669,50 @@ function guardarEdicion(ev){
 }
 
 // ---------- ajustes: responsables y cuentas ----------
+const ROL_TXT = { propietario:'Propietario', hermano:'Hermano', madre:'Madre' };
+function renderCats(){
+  $('#cfgCats').innerHTML = catActivas().map(c => '<div class="row" style="flex-wrap:nowrap"><input data-cat-n="' + esc(c.id) + '" class="grow" type="text" maxlength="40" value="' + esc(c.nombre) + '" aria-label="Nombre de la categoría">' +
+    '<select data-cat-r="' + esc(c.id) + '" style="width:auto;max-width:38%" aria-label="Responsable sugerido">' + opts(S.cfg.responsables.map(r => [r.id, r.nombre]), c.resp, 'Sin responsable') + '</select>' +
+    (S.catDel === c.id ? '<span class="conf">¿Eliminar? <button class="btn-mini peligro" type="button" data-act="catBajaSi" data-id="' + esc(c.id) + '">Sí</button><button class="btn-mini" type="button" data-act="catBajaNo">No</button></span>'
+      : '<button class="btn-mini" type="button" data-act="catBaja" data-id="' + esc(c.id) + '">Eliminar</button>') + '</div>').join('') || '<p class="small muted">No hay categorías. Agregá la primera.</p>';
+}
+/* Las categorías se guardan en el documento de configuración. Eliminar solo la marca como baja: los movimientos anteriores la siguen mostrando. */
+function escribirCats(lista, msg){
+  if (!S.db || !S.canWrite) return;
+  const b = S.db.batch(); b.merge('config', 'general', { categorias:lista, actualizado:Date.now(), por:S.nombre || null }); b.commit();
+  if (msg) toast(msg);
+}
+const catsCopia = () => S.cfg.categorias.map(c => ({ id:c.id, nombre:c.nombre, resp:c.resp || '', baja:c.baja === true }));
+function nombreCatLibre(n, ignorarId, lista){ return !lista.some(c => !c.baja && c.id !== ignorarId && norm(c.nombre) === norm(n)); }
+function agregarCategoria(){
+  const n = $('#catNueva').value.trim().replace(/\s+/g,' '), lista = catsCopia();
+  if (!n){ toast('Escribí el nombre de la categoría.', true); return; }
+  if (!nombreCatLibre(n, null, lista)){ toast('Ya existe una categoría con ese nombre.', true); return; }
+  lista.push({ id:'c' + Date.now().toString(36), nombre:n, resp:$('#catNuevaResp').value || '', baja:false });
+  $('#catNueva').value = ''; $('#catNuevaResp').value = '';
+  escribirCats(lista, 'Categoría agregada.');
+}
+function guardarCats(ev){
+  if (ev) ev.preventDefault();
+  const lista = catsCopia();
+  for (const c of lista){
+    if (c.baja) continue;
+    const i = document.querySelector('[data-cat-n="' + c.id + '"]'), r = document.querySelector('[data-cat-r="' + c.id + '"]');
+    if (i) c.nombre = i.value.trim().replace(/\s+/g,' ');
+    if (r) c.resp = r.value;
+  }
+  const act = lista.filter(c => !c.baja);
+  if (act.some(c => !c.nombre)){ toast('Ninguna categoría puede quedar sin nombre.', true); return; }
+  if (new Set(act.map(c => norm(c.nombre))).size !== act.length){ toast('Hay dos categorías con el mismo nombre.', true); return; }
+  escribirCats(lista, 'Categorías guardadas.');
+}
+function bajaCategoria(id){
+  const lista = catsCopia(), c = lista.find(x => x.id === id); if (!c) return;
+  c.baja = true; S.catDel = null; escribirCats(lista, 'Categoría eliminada. Los movimientos anteriores no cambian.');
+}
 function renderCfg(){
-  $('#cfgResp').innerHTML = S.cfg.responsables.map(r => '<div><label class="lbl" for="cr-' + r.id + '">' + esc(r.cats.map(catNombre).join(' y ')) + '</label><input id="cr-' + r.id + '" data-cfg-resp="' + r.id + '" type="text" maxlength="30" value="' + esc(r.nombre) + '"></div>').join('');
+  $('#cfgResp').innerHTML = S.cfg.responsables.map(r => '<div><label class="lbl" for="cr-' + r.id + '">' + esc(ROL_TXT[r.id] || 'Persona') + '</label><input id="cr-' + r.id + '" data-cfg-resp="' + r.id + '" type="text" maxlength="30" value="' + esc(r.nombre) + '"></div>').join('');
+  renderCats();
   $('#cfgCuentas').innerHTML = S.cfg.cuentas.map(c => '<input data-cfg-cuenta="' + esc(c.id) + '" type="text" maxlength="40" value="' + esc(c.nombre) + '" aria-label="Nombre de la cuenta">').join('');
 }
 function guardarCfg(ev){
@@ -1391,9 +1748,11 @@ async function exportar(formato){
         colecciones:{ movimientos:raw(mv), clientes:raw(cl), cierres:raw(ci), config:raw(cf), asignaciones:raw(asg), perfiles:raw(pf) } };
       descargar('cresta-dorada-copia-' + sello + '.json', JSON.stringify(obj), 'application/json');
     } else if (formato === 'csv-mov'){
-      const filas = [['id','fecha','hora','tipo','subtipo','articulo','importe','medio','detalles','cliente','responsable','categoria','registro','registro_uid','titular','cuenta','retiro_por','anulado','creado','modificado']];
-      mv.docs.map(leerMov).sort((a,b) => a.fecha - b.fecha).forEach(m => filas.push([m.id, dayKey(m.fecha), fmtHora(m.fecha), m.tipo, m.sub ? EGR_TXT[m.sub] : '', m.desc, csvNum(m.importe), MEDIO_TXT[m.medio] || m.medio, m.detalles,
-        m.clienteNombre, respNombre(m.resp), catNombre(m.cat), m.autorChat || m.por, m.porUid, m.titular, cuentaNombre(m.cuentaId), respNombre(m.retiroPor), m.anulado ? 'si' : '', new Date(m.creado).toISOString(), new Date(m.modificado).toISOString()]));
+      const filas = [['id','fecha','hora','tipo','subtipo','articulo','importe','medio','detalles','cliente','responsable','categoria','registro','registro_uid','titular','cuenta','retiro_por','anulado','creado','modificado','articulos','pagos','pendiente_fiado']];
+      mv.docs.map(leerMov).sort((a,b) => a.fecha - b.fecha).forEach(m => filas.push([m.id, dayKey(m.fecha), fmtHora(m.fecha), m.tipo, m.sub ? EGR_TXT[m.sub] : '', m.desc, csvNum(m.importe), medioTexto(m), m.detalles,
+        m.clienteNombre, respNombre(m.resp), catNombre(m.cat), m.autorChat || m.por, m.porUid, m.titular, cuentaNombre(m.cuentaId), respNombre(m.retiroPor), m.anulado ? 'si' : '', new Date(m.creado).toISOString(), new Date(m.modificado).toISOString(),
+        m.items.map(i => i.d + ' ' + csvNum(i.m) + (i.cat ? ' [' + catNombre(i.cat) + ']' : '')).join(' | '),
+        m.pagos.map(p => (MEDIO_TXT[p.medio] || p.medio) + ' ' + csvNum(p.importe) + (p.cuentaId ? ' → ' + cuentaNombre(p.cuentaId) : '') + (p.titular ? ' (' + p.titular + ')' : '')).join(' | '), m.pend != null ? csvNum(m.pend) : '']));
       descargar('cresta-dorada-movimientos-' + sello + '.csv', toCsv(filas), 'text/csv');
     } else if (formato === 'csv-cli'){
       const filas = [['id','nombre','saldo','ultimo_movimiento','observaciones','provisoria','unificada_en']];
@@ -1468,7 +1827,18 @@ document.addEventListener('click', ev => {
     case 'cliente': abrirCliente(id); break;
     case 'volver': S.cliSel = null; cerrarClienteSub(); render(); break;
     case 'optipo': S.F.tipo = v; S.F.sinMotivo = false; mostrarError(''); aplicarForm(); break;
-    case 'medio': S.F.medio = v; aplicarForm(); break;
+    case 'medio': S.F.medio = v; mostrarError(''); aplicarForm(); break;
+    case 'carritoAgregar': carritoAgregar(); break;
+    case 'carritoDel': carritoQuitar(Number(t.dataset.i)); break;
+    case 'carritoEd': carritoEditar(Number(t.dataset.i)); break;
+    case 'pgResto': pagoResto(v); break;
+    case 'confOk': confirmarVenta(); break;
+    case 'confCerrar': cerrarConfirmacion(); break;
+    case 'catAgregar': agregarCategoria(); break;
+    case 'catBaja': S.catDel = id; renderCats(); break;
+    case 'catBajaNo': S.catDel = null; renderCats(); break;
+    case 'catBajaSi': bajaCategoria(id); break;
+    case 'dtodo': asignarCompra(id, t.dataset.r); break;
     case 'sinNombre': { const n = new Date(); $('#oCliente').value = 'Sin identificar ' + fmtCorta(n.getTime()) + ' ' + fmtHora(n.getTime()); actualizarSaldoHint(); break; }
     case 'ejemplo': $('#entrada').value = EJEMPLO; reparse(); $('#preview').scrollIntoView({ block:'nearest' }); break;
     case 'guardar': guardarTexto(); break;
@@ -1496,7 +1866,7 @@ document.addEventListener('click', ev => {
     case 'dsel': S.D.sel = v; renderDistrib(); break;
     case 'dasig': moverA(id, t.dataset.r, Number(t.dataset.mod) || 0); break;
     case 'ddiv': abrirSplit(id); break;
-    case 'dver': abrirEditar(id); break;
+    case 'dver': abrirEditar(String(id).split('~')[0]); break;
     case 'splitCerrar': S.D.split = null; $('#modalSplit').hidden = true; break;
     case 'splitIguales': splitIguales(); break;
     case 'drect': { const mt = (($('#dMotivo') || {}).value || '').trim(); if (mt.length < 3){ toast('Escribí el motivo de la rectificación.', true); break; } S.D.rect = true; S.D.motivo = mt; programar(); break; }
@@ -1522,7 +1892,7 @@ $('#formSplit').addEventListener('submit', guardarSplit);
 $('#sFilas').addEventListener('input', ev => { const a = ev.target.dataset && ev.target.dataset.sa; if (a && ev.target.value.trim()) { const cb = $('#sFilas [data-sc="' + a + '"]'); if (cb) cb.checked = true; } sumaSplit(); });
 $('#sFilas').addEventListener('change', sumaSplit);
 document.addEventListener('input', ev => { if (ev.target.id === 'dMotivo') S.D.motivoTxt = ev.target.value; });
-$('#oArt').addEventListener('change', () => { const a = S.arts.get(norm($('#oArt').value)); if (a && a.cat && S.F.tipo === 'venta' && [...$('#oCat').options].some(o => o.value === a.cat)) $('#oCat').value = a.cat; });
+$('#oArt').addEventListener('change', () => { const a = S.arts.get(norm($('#oArt').value)); if (a && a.cat && S.F.tipo === 'venta' && [...$('#oCat').options].some(o => o.value === a.cat)) $('#oCat').value = a.cat; aplicarForm(); });
 $('#formCfg').addEventListener('submit', guardarCfg);
 $('#formNombre').addEventListener('submit', ev => {
   ev.preventDefault();
@@ -1531,14 +1901,17 @@ $('#formNombre').addEventListener('submit', ev => {
   const b = S.db.batch(); b.merge('clientes', S.cliSel, { nombre:n, provisorio:false }); b.commit();
   $('#formNombre').hidden = true; toast('Nombre actualizado.');
 });
-$('#oResp').addEventListener('change', llenarCat);
+$('#formCats').addEventListener('submit', guardarCats);
+$$('[data-pg]').forEach(i => i.addEventListener('input', aplicarForm));
+$('#oCat').addEventListener('change', () => { mostrarError(''); });
 $('#oSub').addEventListener('change', aplicarForm);
 $('#oCliente').addEventListener('input', actualizarSaldoHint);
-$('#oImp').addEventListener('input', () => { actualizarPend(); mostrarError(''); });
+$('#oImp').addEventListener('input', () => { mostrarError(''); aplicarForm(); });
 $('#oRec').addEventListener('input', actualizarPend);
 $('#oArt').addEventListener('keydown', ev => { if (ev.key === 'Enter'){ ev.preventDefault(); $('#oImp').focus(); } });
+$('#oImp').addEventListener('keydown', ev => { if (ev.key === 'Enter' && S.F.tipo === 'venta' && ev.shiftKey){ ev.preventDefault(); carritoAgregar(); } });
 $('#eMedio').addEventListener('change', editTransf);
-$('#eResp').addEventListener('change', () => { const l = catsDe($('#eResp').value); $('#eCat').innerHTML = opts(l, l[0] && $('#eResp').value ? l[0][0] : '', 'Sin categoría'); });
+$('#eItems').addEventListener('input', ev => { if (ev.target.matches('[data-em]')) sumaItemsEdicion(); });
 let deb = 0;
 $('#entrada').addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(reparse, 160); });
 $('#fecha').addEventListener('change', reparse);
@@ -1579,7 +1952,7 @@ function registrarPerfil(nombre){
   S.nombre = nombre; LS.set('almacen.nombre', nombre); aplicarIdentidad();
   if (!S.db || !S.uid) return;
   const ya = S.perfiles.get(S.uid), p = { nombre, uid:S.uid, actualizado:Date.now() };
-  if (!ya || !ya.creado){ p.creado = Date.now(); p.prefs = S.prefs; }
+  if (!ya || !ya.creado){ p.creado = Date.now(); if (Object.keys(S.prefs).some(k => k !== 'recordar')) p.prefs = S.prefs; }   // nunca pisar preferencias ya guardadas con las de arranque
   const b = S.db.batch(); b.merge('perfiles', S.uid, p); b.commit(); S.perfilReg = true;
 }
 function alCambiarPerfiles(snap){
@@ -1695,7 +2068,7 @@ async function arrancar(){
   }, onErr);
   S.db.listen('perfiles', [], alCambiarPerfiles, () => {});
   S.db.listen('asignaciones', [['dia','>=',dayKey(S.ventana)]], snap => { S.asig = new Map(snap.docs.map(d => { const a = leerAsig(d); return [a.id, a]; })); derivarAsig(); programar(); }, () => {});
-  S.db.listen('config', [], snap => { aplicarConfig(snap.docs); llenarSelectores(); if (S.view === 'ajustes' && !$('#formCfg').contains(document.activeElement)) renderCfg(); programar(); }, () => {});
+  S.db.listen('config', [], snap => { aplicarConfig(snap.docs); llenarSelectores(); if (S.view === 'ajustes' && !(document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName) && ($('#formCfg').contains(document.activeElement) || $('#formCats').contains(document.activeElement)))) renderCfg(); aplicarForm(); programar(); }, () => {});
   S.db.listen('cierres', [['creado','>=',S.ventana]], snap => {
     S.cierres = snap.docs.map(d => { const x = d.data() || {}; return { id:d.id, dia:String(x.dia || ''), creado:Number(x.creado) || 0, por:x.por || '', fondoInicial:Number(x.fondoInicial) || 0,
       contado:Number(x.contado) || 0, esperado:Number(x.esperado) || 0, diferencia:Number(x.diferencia) || 0, nota:x.nota || '', estado:x.estado || 'previo', pendientes:Number(x.pendientes) || 0, distribucion:x.distribucion || null, rectifica:x.rectifica || null, motivo:x.motivo || '', calc:Object.assign(calcularCaja([]), x.calc || {}) }; });
