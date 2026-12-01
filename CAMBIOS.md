@@ -1,3 +1,9 @@
+# Versión 0.4.1
+
+- Venta de **un solo artículo**: el botón dice «Registrar venta» y guarda directo (con aviso breve), sin ventana de revisión. Se mantienen las validaciones de importes y pagos.
+- Venta de **dos o más artículos**: el botón dice «Revisar y confirmar» y abre la revisión (total, desglose de pagos, ✎ para modificar y ✕ para quitar artículos). «Volver y corregir» conserva el carrito y los datos; se registra solo al confirmar.
+- Protección contra doble toque en ambos casos. No cambia la estructura de los registros ni la distribución por responsable.
+
 # Versión 0.4
 
 - Pagos combinados (efectivo + transferencia + fiado) en una sola operación, con validación de la suma y datos de transferencia/cliente pedidos una vez.

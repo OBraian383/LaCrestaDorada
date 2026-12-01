@@ -686,8 +686,8 @@ function aplicarForm(){
   $('#bloqueRecibido').hidden = true;      // el pago parcial ahora se hace con «Combinar pagos»
   $('#btnSinNombre').hidden = !conFiado;
   $('#oArt').placeholder = cobro ? 'Opcional. Ej.: Pago de cuenta' : t === 'egreso' ? 'Ej.: Flete, bolsas, compra de pollos' : 'Ej.: Supremas de pollo 1 kg';
-  const n = S.F.carrito.length, tot = totalVenta();
-  $('#btnAgregar').textContent = t === 'egreso' ? 'Agregar egreso' : cobro ? 'Registrar cobro' : (n || tot ? 'Revisar y confirmar' + (tot ? ' · ' + money(tot) : '') : 'Revisar y confirmar');
+  const n = S.F.carrito.length + (leerLinea() ? 1 : 0), tot = totalVenta();
+  $('#btnAgregar').textContent = t === 'egreso' ? 'Agregar egreso' : cobro ? 'Registrar cobro' : (n > 1 ? 'Revisar y confirmar' : 'Registrar venta') + (tot ? ' · ' + money(tot) : '');
   renderCarrito(); actualizarPagos(); actualizarSaldoHint();
 }
 function llenarSelectores(){
@@ -757,12 +757,14 @@ function prepararVenta(){
   mostrarError('');
   if (!S.F.id) nuevoIdForm();
   S.F.pend = { id:S.F.id, items, total, pagos, cliente, detalles:$('#oDet').value.trim() };
-  abrirConfirmacion();
+  if (items.length === 1){ confirmarVenta(); return; }      // venta de un solo artículo: sin ventana de revisión
+  S.F.carrito = items; $('#oArt').value = ''; $('#oImp').value = '';   // la revisión trabaja sobre el carrito: volver no pierde nada
+  aplicarForm(); abrirConfirmacion();
 }
 function abrirConfirmacion(){
   const P = S.F.pend, linea = (a, b, c, cls) => '<div class="conf-linea"><span>' + a + (c ? '<small>' + c + '</small>' : '') + '</span><b class="num ' + (cls || '') + '">' + b + '</b></div>';
   let h = '<h3 style="margin:0 0 4px">' + pl(P.items.length, 'artículo', 'artículos') + '</h3>' +
-    P.items.map(i => linea(esc(i.d), money(i.m), esc(i.cat ? catNombre(i.cat) : 'Sin categoría') + (i.resp ? ' · sugiere ' + esc(respNombre(i.resp)) : ''))).join('') +
+    P.items.map((i, k) => linea(esc(i.d), money(i.m) + ' <button type="button" class="btn-mini" data-act="confEd" data-i="' + k + '" aria-label="Modificar ' + esc(i.d) + '">✎</button> <button type="button" class="btn-mini" data-act="confDel" data-i="' + k + '" aria-label="Quitar ' + esc(i.d) + '">✕</button>', esc(i.cat ? catNombre(i.cat) : 'Sin categoría') + (i.resp ? ' · sugiere ' + esc(respNombre(i.resp)) : ''))).join('') +
     linea('<b>Total</b>', money(P.total), '', 'monto-venta');
   h += '<h3 style="margin:12px 0 4px">Cómo se paga</h3>' + P.pagos.map(p => {
     const extra = p.medio === 'transferencia' ? ['recibe ' + (p.cuentaId ? cuentaNombre(p.cuentaId) : 'cuenta sin especificar'), p.titular ? 'paga ' + p.titular : ''].filter(Boolean).join(' · ') : p.medio === 'fiado' ? 'queda pendiente en la cuenta de ' + P.cliente : '';
@@ -803,7 +805,8 @@ function confirmarVenta(){
     $('#oArt').focus(); programar();
   } catch (err){
     S.F.confirmando = false; S.F.enviados.delete(P.id); $('#confOk').disabled = false;
-    $('#confError').textContent = 'No se pudo registrar. Probá de nuevo.'; $('#confError').hidden = false;
+    if ($('#modalConf').hidden){ S.F.pend = null; mostrarError('No se pudo registrar. Probá de nuevo.'); }
+    else { $('#confError').textContent = 'No se pudo registrar. Probá de nuevo.'; $('#confError').hidden = false; }
   }
 }
 function agregarOperacion(ev){
@@ -1834,6 +1837,8 @@ document.addEventListener('click', ev => {
     case 'pgResto': pagoResto(v); break;
     case 'confOk': confirmarVenta(); break;
     case 'confCerrar': cerrarConfirmacion(); break;
+    case 'confEd': cerrarConfirmacion(); carritoEditar(Number(t.dataset.i)); break;
+    case 'confDel': { cerrarConfirmacion(); carritoQuitar(Number(t.dataset.i)); toast('Artículo quitado. Revisá el total y los pagos.'); break; }
     case 'catAgregar': agregarCategoria(); break;
     case 'catBaja': S.catDel = id; renderCats(); break;
     case 'catBajaNo': S.catDel = null; renderCats(); break;
